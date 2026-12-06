@@ -1,0 +1,12 @@
+---
+interface Props { api: string; submit: string; estimate?: string; class?: string }
+const { api, submit, estimate } = Astro.props;
+---
+<form data-api={api} data-estimate={estimate} class={`card p-5 md:p-7 grid gap-4 ${Astro.props.class ?? ''}`} novalidate>
+  <input type="text" name="website" tabindex="-1" autocomplete="off" class="hidden" aria-hidden="true" />
+  <slot />
+  <p data-error role="alert" class="text-red-600 font-semibold min-h-5"></p>
+  <button type="submit" class="btn btn-accent">{submit}</button>
+  <div data-success hidden role="status" class="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 p-4"></div>
+</form>
+<script>import '../../scripts/form';</script>

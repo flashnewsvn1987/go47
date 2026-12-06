@@ -1,0 +1,21 @@
+---
+/** Trình soạn khối trực quan. Gửi dữ liệu qua <input name="blocks"> (JSON) trong form chứa nó. */
+interface Props { value?: string; media?: { key: string; filename: string }[] }
+const { value = '[]', media = [] } = Astro.props;
+---
+<div data-block-editor data-media={JSON.stringify(media)} class="grid gap-3">
+  <input type="hidden" name="blocks" data-blocks-input value={value} />
+  <div class="flex flex-wrap gap-2" data-blocks-palette role="toolbar" aria-label="Thêm khối nội dung"></div>
+  <p class="text-sm text-slate-500" data-blocks-status aria-live="polite"></p>
+  <div class="grid gap-4 xl:grid-cols-2 items-start">
+    <div class="grid gap-3" data-blocks-list></div>
+    <div class="card p-5 xl:sticky xl:top-20 max-h-[80vh] overflow-y-auto">
+      <p class="text-xs font-bold uppercase tracking-wide text-slate-500 mb-3">Xem trước trực tiếp</p>
+      <div class="prose-go" data-blocks-preview></div>
+    </div>
+  </div>
+  <noscript><p class="text-red-600 font-semibold">Trình soạn khối cần bật JavaScript.</p></noscript>
+</div>
+<script>
+  import '../../scripts/block-editor';
+</script>

@@ -1,0 +1,6 @@
+---
+import { ICONS } from '../../lib/portal';
+interface Props { name: string; size?: number; class?: string }
+const { name, size = 24 } = Astro.props;
+---
+<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class={Astro.props.class} aria-hidden="true"><path d={ICONS[name] ?? ICONS.car} /></svg>

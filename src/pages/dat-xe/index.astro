@@ -1,0 +1,114 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import PageHero from '../../components/public/PageHero.astro';
+import FormShell from '../../components/shared/FormShell.astro';
+import Field from '../../components/shared/Field.astro';
+import { getDB, safe, first } from '../../lib/db';
+import { vehicleOptions } from '../../lib/booking';
+export const prerender = false;
+
+const legacy = Astro.url.searchParams.get('mode') === 'form';
+const db = getDB(Astro.locals);
+const env = Astro.locals.runtime.env;
+// Chế độ biểu mẫu cũ (giữ nguyên chức năng hiện có, dùng khi bản đồ không tải được)
+const vehicles = legacy ? await vehicleOptions(db, 'ride').catch(() => []) : [];
+const opts = vehicles.map((v) => ({ value: v.vehicle_category, label: v.label }));
+const pickup = Astro.url.searchParams.get('pickup') ?? '';
+const dropoff = Astro.url.searchParams.get('dropoff') ?? '';
+// Tâm bản đồ mặc định = khu vực phục vụ đầu tiên đang bật
+const area = legacy ? null : await safe(() => first<{ center_lat: number; center_lng: number }>(db, 'SELECT center_lat,center_lng FROM service_areas WHERE enabled=1 ORDER BY rowid LIMIT 1'), null);
+const center = area ? `${area.center_lat},${area.center_lng}` : '12.6667,108.05';
+const acc = Astro.locals.account;
+---
+{legacy ? (
+<PublicLayout title="Đặt xe (biểu mẫu)" description="Đặt taxi GO47 bằng biểu mẫu: nhập điểm đón, điểm đến, chọn loại xe và nhận giá tạm tính.">
+  <PageHero title="Đặt xe" text="Nhập hành trình, xem giá tạm tính và gửi yêu cầu. GO47 sẽ xác nhận và điều phối tài xế." />
+  <div class="container-go py-10 max-w-3xl">
+    <p class="mb-4"><a class="text-brand font-semibold" href="/dat-xe">← Đặt xe trên bản đồ</a></p>
+    <FormShell api="/api/bookings" submit="Gửi yêu cầu đặt xe" estimate="ride">
+      <Field label="Điểm đón" name="pickup" required value={pickup} suggest="pickup" placeholder="Ví dụ: Chợ Tân Tiến" />
+      <Field label="Điểm đến" name="dropoff" required value={dropoff} suggest="address" placeholder="Ví dụ: Bến xe Buôn Ma Thuột" />
+      <div class="grid gap-4 sm:grid-cols-2">
+        <Field label="Loại xe" name="vehicle" required options={opts} />
+        <Field label="Quãng đường (km)" name="distanceKm" type="number" inputmode="decimal" hint="Bấm “Ước tính” để tự tính, hoặc nhập tay." />
+      </div>
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="button" class="btn btn-outline" data-estimate-btn>Ước tính giá</button>
+        <p data-estimate-out class="font-semibold" aria-live="polite"></p>
+      </div>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <Field label="Họ tên" name="name" required autocomplete="name" />
+        <Field label="Số điện thoại" name="phone" type="tel" required autocomplete="tel" inputmode="tel" />
+      </div>
+      <Field label="Thời gian đón" name="pickupTime" type="datetime-local" hint="Để trống nếu cần xe ngay." />
+      <Field label="Ghi chú" name="note" textarea />
+    </FormShell>
+  </div>
+  <script>import '../../scripts/estimate';</script>
+</PublicLayout>
+) : (
+<PublicLayout title="Đặt xe" description="Đặt xe GO47 trên bản đồ: ghim điểm đón, điểm đến, xem đường đi và giá cước trước khi đặt." app>
+  <div id="ride" class="rd-app" data-center={center} data-tiles={env.MAP_TILE_URL ?? ''} data-logged={acc ? '1' : '0'} data-name={acc?.name ?? ''} data-phone={acc?.phoneVerified ? acc.phone ?? '' : ''}>
+    <div id="map" class="rd-map" role="application" aria-label="Bản đồ đặt xe"></div>
+    <div id="pin" class="rd-pin from" hidden aria-hidden="true"><svg viewBox="0 0 24 36" width="34" height="50"><path d="M12 0C5.4 0 0 5.4 0 12c0 9 12 24 12 24s12-15 12-24C24 5.4 18.6 0 12 0z" fill="currentColor"/><circle cx="12" cy="12" r="4.5" fill="#fff"/></svg><i></i></div>
+
+    <div id="search-card" class="rd-search">
+      <div class="rd-field"><span class="rd-dotA"></span><input id="in-from" class="rd-input" placeholder="Điểm đón" autocomplete="off" aria-label="Điểm đón" /></div>
+      <div class="rd-field"><span class="rd-dotB"></span><input id="in-to" class="rd-input" placeholder="Bạn muốn đến đâu?" autocomplete="off" aria-label="Điểm đến" /></div>
+      <div id="sug" class="rd-sug" hidden role="listbox"></div>
+    </div>
+
+    <div id="gps-gate" class="rd-gate" hidden role="dialog" aria-modal="true" aria-labelledby="gps-gate-title">
+      <div class="rd-gate-box">
+        <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+        <h2 id="gps-gate-title">Cho phép GO47 dùng vị trí của bạn?</h2>
+        <p>Bật GPS để tự động xác định điểm đón và hiển thị tài xế gần bạn. Bạn cũng có thể tự chọn điểm đón trên bản đồ.</p>
+        <p id="gps-gate-msg" class="rd-err" role="alert"></p>
+        <button id="gps-allow" type="button" class="btn btn-accent w-full">Bật GPS tự động</button>
+        <button id="gps-manual" type="button" class="btn btn-outline w-full">Chọn điểm đón thủ công</button>
+      </div>
+    </div>
+    <div id="gps" class="rd-chip" hidden role="status" aria-live="polite"></div>
+    <a id="active-trip" class="rd-chip rd-info rd-active" hidden href="/theo-doi"></a>
+    <button id="locate" type="button" class="rd-fab" aria-label="Định vị lại vị trí của tôi"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7"/></svg></button>
+
+    <section class="rd-sheet" aria-live="polite">
+      <div id="v-pick">
+        <p id="addr-title" class="rd-sub">Kéo bản đồ để ghim điểm đón</p>
+        <input id="addr" class="input" placeholder="Nhập địa chỉ" autocomplete="off" aria-label="Địa chỉ đang chọn (có thể chỉnh sửa)" maxlength="200" />
+        <p id="pick-err" class="rd-err" role="alert"></p>
+        <div id="save-menu" class="rd-save" hidden><span>Lưu địa chỉ:</span>
+          <button type="button" data-kind="home">Nhà</button><button type="button" data-kind="work">Cơ quan</button><button type="button" data-kind="favorite">★ Yêu thích</button></div>
+        <button id="confirm" type="button" class="btn btn-accent w-full" disabled>Xác nhận điểm đón</button>
+        <p class="rd-alt"><a href="/dat-xe?mode=form">Dùng biểu mẫu nhập tay</a></p>
+      </div>
+
+      <div id="v-quote" hidden>
+        <div class="rd-row"><p id="summary" class="rd-sub"></p><button id="back" type="button" class="rd-link">Đổi điểm</button></div>
+        <div id="vehicles" role="radiogroup" aria-label="Chọn loại xe" class="rd-vehicles"></div>
+        <details class="rd-details"><summary>Chi tiết giá</summary><div id="bill"></div></details>
+        <p id="quote-err" class="rd-err" role="alert"></p>
+        <div class="rd-contact">
+          <input id="c-name" class="input" placeholder="Họ tên" autocomplete="name" aria-label="Họ tên" maxlength="80" />
+          <input id="c-phone" class="input" placeholder="Số điện thoại" type="tel" inputmode="tel" autocomplete="tel" aria-label="Số điện thoại" />
+          <input id="c-note" class="input" placeholder="Ghi chú cho tài xế (tùy chọn)" maxlength="500" aria-label="Ghi chú" />
+        </div>
+        <p id="book-err" class="rd-err" role="alert"></p>
+        <button id="book" type="button" class="btn btn-accent w-full">Đặt xe</button>
+      </div>
+
+      <div id="v-done" hidden class="text-center">
+        <p class="text-3xl">✅</p>
+        <h2 class="text-xl font-extrabold mt-1">GO47 đã nhận yêu cầu</h2>
+        <p class="mt-2">Mã đơn: <strong id="d-code" class="tracking-wide text-lg"></strong></p>
+        <p class="rd-sub">Giá cước: <span id="d-fare"></span></p>
+        <p class="rd-sub mt-2">GO47 đang tìm tài xế gần bạn. Bạn sẽ được chuyển sang trang theo dõi chuyến.</p>
+        <a id="d-track" class="btn btn-brand w-full mt-4" href="/tra-cuu">Theo dõi đơn</a>
+        <button id="d-again" type="button" class="btn btn-outline w-full mt-2">Đặt chuyến khác</button>
+      </div>
+    </section>
+    <noscript><p class="rd-noscript">Cần bật JavaScript để dùng bản đồ. <a href="/dat-xe?mode=form">Dùng biểu mẫu nhập tay</a>.</p></noscript>
+  </div>
+  <script>import '../../scripts/ride-app';</script>
+</PublicLayout>
+)}

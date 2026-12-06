@@ -1,0 +1,46 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../lib/db';
+import { can } from '../../../lib/auth';
+import { need, body, log } from '../../../lib/admin';
+export const prerender = false;
+const d = need(Astro, 'ops.vehicles.view'); if (d) return d;
+const db = Astro.locals.runtime.env.DB, manage = can(Astro.locals.user, 'ops.drivers.manage');
+let error = '';
+if (Astro.request.method === 'POST') {
+  const m = need(Astro, 'ops.drivers.manage'); if (m) return m;
+  const { o } = await body(Astro.request); const n = (v?: string) => (v ? Number(v) || null : null);
+  if (o.action === 'status' && ['available', 'busy', 'maintenance', 'inactive'].includes(o.status)) await run(db, 'UPDATE vehicles SET status=? WHERE id=?', o.status, Number(o.id));
+  else if (o.action === 'add') {
+    if (!o.plate || !o.category) error = 'Nhập biển số và loại xe.';
+    else try { await run(db, 'INSERT INTO vehicles (category,plate,owner_driver_id,seats,capacity_kg,length_cm,width_cm,height_cm) VALUES (?,?,?,?,?,?,?,?)',
+      o.category, o.plate.toUpperCase().slice(0, 20), n(o.owner_driver_id), n(o.seats), n(o.capacity_kg), n(o.length_cm), n(o.width_cm), n(o.height_cm)); await log(Astro, 'ops', 'vehicle.create', 'vehicle', o.plate); }
+    catch { error = 'Biển số đã tồn tại.'; }
+  }
+  if (!error) return Astro.redirect('/admin/ops/vehicles?ok=1');
+}
+const rows = await all<any>(db, 'SELECT v.*,d.name owner FROM vehicles v LEFT JOIN drivers d ON d.id=v.owner_driver_id ORDER BY v.id DESC LIMIT 200');
+const drivers = await all<any>(db, "SELECT id,name FROM drivers WHERE status='verified' ORDER BY name");
+const cats = await all<any>(db, 'SELECT DISTINCT vehicle_category c,label FROM pricing_rules ORDER BY label');
+const L: Record<string, string> = { available: 'Sẵn sàng', busy: 'Đang chạy', maintenance: 'Bảo dưỡng', inactive: 'Ngưng' };
+---
+<AdminLayout title="Phương tiện" mode="ops" crumbs={['Vận hành', 'Phương tiện']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật.' : undefined}>
+  {manage && (
+    <form method="post" class="card p-5 grid gap-3 sm:grid-cols-4 items-end mb-5"><input type="hidden" name="action" value="add" />
+      {error && <p class="sm:col-span-4 text-red-600 font-semibold" role="alert">{error}</p>}
+      <div><label class="label" for="plate">Biển số</label><input class="input" id="plate" name="plate" required /></div>
+      <div><label class="label" for="category">Loại xe</label><select class="input" id="category" name="category" required>{cats.map((c) => <option value={c.c}>{c.label} ({c.c})</option>)}</select></div>
+      <div><label class="label" for="owner">Chủ xe (tài xế)</label><select class="input" id="owner" name="owner_driver_id"><option value="">—</option>{drivers.map((x) => <option value={x.id}>{x.name}</option>)}</select></div>
+      <div><label class="label" for="seats">Số chỗ</label><input class="input" id="seats" name="seats" type="number" /></div>
+      <div><label class="label" for="cap">Tải trọng (kg)</label><input class="input" id="cap" name="capacity_kg" type="number" /></div>
+      <div><label class="label" for="l">Dài (cm)</label><input class="input" id="l" name="length_cm" type="number" /></div>
+      <div><label class="label" for="w">Rộng (cm)</label><input class="input" id="w" name="width_cm" type="number" /></div>
+      <div class="grid grid-cols-[1fr_auto] gap-2 items-end"><div><label class="label" for="h">Cao (cm)</label><input class="input" id="h" name="height_cm" type="number" /></div><button class="btn btn-brand">Thêm xe</button></div>
+    </form>
+  )}
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Biển số</th><th>Loại</th><th>Chủ xe</th><th>Số chỗ</th><th>Tải trọng</th><th>Kích thước (cm)</th><th>Trạng thái</th></tr></thead><tbody>
+    {rows.map((v) => <tr><td class="font-semibold">{v.plate}</td><td>{v.category}</td><td>{v.owner ?? '—'}</td><td>{v.seats ?? '—'}</td><td>{v.capacity_kg ?? '—'}</td><td>{v.length_cm ? `${v.length_cm}×${v.width_cm ?? '?'}×${v.height_cm ?? '?'}` : '—'}</td>
+      <td>{manage ? <form method="post"><input type="hidden" name="id" value={v.id} /><input type="hidden" name="action" value="status" /><select name="status" class="input !min-h-8 !py-0" onchange="this.form.requestSubmit()" aria-label="Trạng thái xe">{Object.entries(L).map(([k, l]) => <option value={k} selected={k === v.status}>{l}</option>)}</select></form> : <span class={`badge b-${v.status}`}>{L[v.status]}</span>}</td></tr>)}
+    {rows.length === 0 && <tr><td colspan="7" class="text-center py-10 text-slate-500">Chưa có phương tiện nào.</td></tr>}
+  </tbody></table></div>
+</AdminLayout>

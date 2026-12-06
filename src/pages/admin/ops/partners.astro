@@ -1,0 +1,31 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../lib/db';
+import { need, body, log, fmtDate } from '../../../lib/admin';
+export const prerender = false;
+const d = need(Astro, 'ops.partners.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request), id = Number(o.id);
+  if (['approved', 'rejected', 'pending'].includes(o.status)) {
+    await run(db, 'UPDATE partners SET status=? WHERE id=?', o.status, id);
+    await run(db, "UPDATE partner_applications SET status=?,reviewed_by=?,reviewed_at=datetime('now') WHERE partner_id=? AND status IN ('submitted','approved','rejected')",
+      o.status === 'pending' ? 'submitted' : o.status, Astro.locals.user!.id, id);
+    await log(Astro, 'ops', 'partner.status', 'partner', id, o.status);
+  }
+  return Astro.redirect('/admin/ops/partners?ok=1');
+}
+const rows = await all<any>(db, "SELECT * FROM partners ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END,id DESC LIMIT 200");
+const T: Record<string, string> = { driver: 'Tài xế', vehicle: 'Chủ xe', company: 'Doanh nghiệp' }, S: Record<string, string> = { pending: 'Chờ duyệt', approved: 'Đã duyệt', rejected: 'Từ chối' };
+---
+<AdminLayout title="Đối tác" mode="ops" crumbs={['Vận hành', 'Đối tác']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật.' : undefined}>
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Đối tác</th><th>Loại</th><th>Liên hệ</th><th>Thông tin thêm</th><th>Trạng thái</th><th>Đăng ký</th><th></th></tr></thead><tbody>
+    {rows.map((r) => { const dt = (() => { try { return JSON.parse(r.details || '{}'); } catch { return {}; } })();
+      return <tr><td class="font-semibold">{r.name}</td><td>{T[r.type]}</td><td>{r.contact_name ?? ''}<br />{r.phone}{r.email && <><br />{r.email}</>}</td>
+        <td class="text-xs max-w-64">{[dt.vehicleType, dt.plate, dt.capacityKg && `${dt.capacityKg} kg`, dt.area, dt.note, r.tax_code && `MST ${r.tax_code}`].filter(Boolean).join(' · ')}</td>
+        <td><span class={`badge b-${r.status}`}>{S[r.status]}</span></td><td>{fmtDate(r.created_at)}</td>
+        <td><form method="post" class="flex gap-1"><input type="hidden" name="id" value={r.id} />
+          {r.status !== 'approved' && <button name="status" value="approved" class="btn btn-brand sm">Duyệt</button>}{r.status === 'pending' && <button name="status" value="rejected" class="btn sm text-red-600">Từ chối</button>}</form></td></tr>; })}
+    {rows.length === 0 && <tr><td colspan="7" class="text-center py-10 text-slate-500">Chưa có hồ sơ đối tác.</td></tr>}
+  </tbody></table></div>
+</AdminLayout>

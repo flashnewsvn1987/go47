@@ -1,0 +1,128 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, first, run } from '../../../lib/db';
+import { need, body, log, fmtDate } from '../../../lib/admin';
+import { getPartnerPortal, docsFor, FIELD_DEFS, SERVICE_NAMES, type PType } from '../../../lib/portal';
+import { getDocs, parseJson } from '../../../lib/application';
+export const prerender = false;
+const d = need(Astro, 'ops.applications.review'); if (d) return d;
+const db = Astro.locals.runtime.env.DB, me = Astro.locals.user!;
+const TYPE: Record<string, string> = { driver: 'Tài xế', vehicle: 'Chủ xe', company: 'Doanh nghiệp' };
+const ST: Record<string, string> = { draft: 'Nháp', submitted: 'Chờ duyệt', need_info: 'Cần bổ sung', approved: 'Đã duyệt', rejected: 'Từ chối' };
+const portal = await getPartnerPortal(db);
+const id = Number(Astro.url.searchParams.get('id')) || 0;
+
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request), aid = Number(o.id);
+  const app = await first<any>(db, 'SELECT * FROM partner_applications WHERE id=?', aid);
+  if (!app) return Astro.redirect('/admin/ops/applications');
+  const back = (q: string) => Astro.redirect(`/admin/ops/applications?id=${aid}&${q}`);
+
+  if (o.action === 'doc' && ['accepted', 'rejected', 'pending'].includes(o.status)) {
+    await run(db, 'UPDATE application_documents SET status=?,note=? WHERE id=? AND application_id=?', o.status, o.note?.slice(0, 300) || null, Number(o.doc_id), aid);
+    await log(Astro, 'ops', 'application.doc', 'application', aid, `${o.doc_id}:${o.status}`);
+    return back('ok=doc');
+  }
+  if (o.action === 'decide' && ['approved', 'need_info', 'rejected'].includes(o.decision)) {
+    if (!['submitted', 'need_info', 'approved', 'rejected'].includes(app.status)) return back('err=draft');
+    const note = (o.note ?? '').slice(0, 1000) || null;
+    if (o.decision !== 'approved' && !note) return back('err=note');
+    if (o.decision === 'approved') {
+      const data = parseJson<Record<string, string>>(app.data, {}), docs = await getDocs(db, aid);
+      const missing = docsFor(portal, app.type as PType, data.ownVehicle !== '0').filter((x) => x.required && !docs.some((y) => y.doc_type === x.code && y.status !== 'rejected'));
+      if (missing.length) return Astro.redirect(`/admin/ops/applications?id=${aid}&err=missing&m=${encodeURIComponent(missing.map((x) => x.label).join(', '))}`);
+    }
+    await run(db, "UPDATE partner_applications SET status=?,review_note=?,reviewed_by=?,reviewed_at=datetime('now'),updated_at=datetime('now') WHERE id=?", o.decision, note, me.id, aid);
+    if (app.partner_id) {
+      if (o.decision === 'approved') {
+        await run(db, "UPDATE partners SET status='approved' WHERE id=?", app.partner_id);
+        await run(db, "UPDATE drivers SET status='verified' WHERE partner_id=? AND status IN ('pending','rejected')", app.partner_id);
+      } else if (o.decision === 'rejected') {
+        await run(db, "UPDATE partners SET status='rejected' WHERE id=?", app.partner_id);
+        await run(db, "UPDATE drivers SET status='rejected' WHERE partner_id=? AND status='pending'", app.partner_id);
+      }
+    }
+    await log(Astro, 'ops', `application.${o.decision}`, 'application', aid, note ?? undefined);
+    return back('ok=decided');
+  }
+  return back('');
+}
+
+const sp = Astro.url.searchParams;
+const flash = sp.get('ok') === 'decided' ? 'Đã cập nhật hồ sơ. Đối tác sẽ thấy kết quả trong trang hồ sơ của họ.' : sp.get('ok') === 'doc' ? 'Đã cập nhật giấy tờ.' : undefined;
+const errMsg = sp.get('err') === 'note' ? 'Vui lòng nhập ghi chú để đối tác biết cần sửa gì.' : sp.get('err') === 'missing' ? `Còn thiếu giấy tờ bắt buộc: ${sp.get('m')}` : sp.get('err') === 'draft' ? 'Hồ sơ chưa được gửi.' : '';
+
+const app = id ? await first<any>(db, 'SELECT a.*,ac.phone acc_phone,ac.email acc_email,ac.name acc_name FROM partner_applications a JOIN accounts ac ON ac.id=a.account_id WHERE a.id=?', id) : null;
+const filter = sp.get('status') ?? 'submitted';
+const rows = app ? [] : await all<any>(db,
+  `SELECT a.id,a.type,a.status,a.submitted_at,a.updated_at,a.data,(SELECT COUNT(*) FROM application_documents d WHERE d.application_id=a.id) docs
+   FROM partner_applications a WHERE (?1='all' OR a.status=?1) ORDER BY COALESCE(a.submitted_at,a.updated_at) DESC LIMIT 200`, filter);
+const counts = Object.fromEntries((await all<any>(db, 'SELECT status,COUNT(*) n FROM partner_applications GROUP BY status')).map((r) => [r.status, r.n]));
+const docs = app ? await getDocs(db, app.id) : [];
+const data = app ? parseJson<Record<string, string>>(app.data, {}) : {};
+const asObj = (s: string | null) => parseJson<Record<string, string>>(s, {});
+const asList = (s: string | null) => parseJson<string[]>(s, []);
+const label = (c: string) => portal.documents.find((x) => x.code === c)?.label ?? c;
+---
+<AdminLayout title={app ? `Hồ sơ #${app.id}` : 'Hồ sơ đối tác'} mode="ops" crumbs={['Vận hành', 'Hồ sơ đối tác']} notice={flash}>
+  {errMsg && <p role="alert" class="mb-4 rounded-xl bg-red-50 border border-red-200 text-red-800 px-4 py-3 font-semibold">{errMsg}</p>}
+
+  {!app ? (
+    <>
+      <div class="flex flex-wrap gap-2 mb-4">
+        {[['submitted', 'Chờ duyệt'], ['need_info', 'Cần bổ sung'], ['approved', 'Đã duyệt'], ['rejected', 'Từ chối'], ['draft', 'Nháp'], ['all', 'Tất cả']].map(([k, l]) => (
+          <a href={`?status=${k}`} class={`px-3 py-1.5 rounded-full text-sm font-semibold ${filter === k ? 'bg-navy text-white' : 'bg-white border border-slate-200'}`}>{l}{k !== 'all' && counts[k] ? ` (${counts[k]})` : ''}</a>
+        ))}
+      </div>
+      <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Đối tác</th><th>Loại</th><th>Điện thoại</th><th>Giấy tờ</th><th>Trạng thái</th><th>Gửi lúc</th><th></th></tr></thead><tbody>
+        {rows.map((r) => { const dt = asObj(r.data); return (
+          <tr><td class="font-semibold">{dt.companyName || dt.fullName || '(chưa nhập tên)'}</td><td>{TYPE[r.type]}</td><td>{dt.contactPhone ?? '—'}</td><td>{r.docs}</td>
+            <td><span class={`badge b-${r.status}`}>{ST[r.status]}</span></td><td>{fmtDate(r.submitted_at)}</td><td><a class="btn btn-outline sm" href={`?id=${r.id}`}>Xem</a></td></tr>
+        ); })}
+        {rows.length === 0 && <tr><td colspan="7" class="text-center py-10 text-slate-500">Không có hồ sơ ở mục này.</td></tr>}
+      </tbody></table></div>
+    </>
+  ) : (
+    <div class="grid gap-5 lg:grid-cols-[1fr_380px] items-start">
+      <div class="grid gap-5">
+        <section class="card p-5"><div class="flex flex-wrap items-center gap-3"><h2 class="font-extrabold text-lg">{data.companyName || data.fullName}</h2><span class={`badge b-${app.status}`}>{ST[app.status]}</span><span class="text-sm text-slate-500">{TYPE[app.type]}</span></div>
+          <p class="text-sm text-slate-600 mt-1">Tài khoản: {app.acc_name} · {app.acc_phone ?? '—'} · {app.acc_email ?? '—'}</p>
+          <p class="text-sm text-slate-600">Dịch vụ: {asList(app.services).map((s) => SERVICE_NAMES[s]).join(', ') || '—'}</p>
+          <dl class="mt-4 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+            {FIELD_DEFS.filter((f) => data[f.key]).map((f) => <div><dt class="text-slate-500">{f.label}</dt><dd class="font-semibold break-words">{data[f.key]}</dd></div>)}
+          </dl>
+          {app.partner_id && <p class="mt-4 text-sm"><a class="text-brand font-semibold" href="/admin/ops/partners">Mở trong Đối tác</a> · <a class="text-brand font-semibold" href="/admin/ops/drivers">Tài xế</a></p>}
+        </section>
+
+        <section class="card p-5"><h2 class="font-extrabold text-lg">Giấy tờ ({docs.length})</h2>
+          <div class="grid gap-3 mt-3">
+            {docs.map((x) => (
+              <div class="rounded-xl border border-slate-200 p-3">
+                <div class="flex flex-wrap items-center gap-2"><strong>{label(x.doc_type)}</strong><span class={`badge b-${x.status === 'accepted' ? 'approved' : x.status === 'rejected' ? 'rejected' : 'pending'}`}>{x.status === 'accepted' ? 'Đạt' : x.status === 'rejected' ? 'Không đạt' : 'Chưa xem'}</span>
+                  <a href={`/admin/ops/doc/${x.id}`} target="_blank" rel="noopener" class="ml-auto btn btn-outline sm">Mở tệp</a></div>
+                <p class="text-xs text-slate-500 mt-1">{x.filename} · {(x.size / 1024).toFixed(0)} KB · {fmtDate(x.created_at)}</p>
+                {x.note && <p class="text-xs text-red-700 mt-1">Ghi chú: {x.note}</p>}
+                <form method="post" class="mt-2 flex flex-wrap gap-2"><input type="hidden" name="action" value="doc" /><input type="hidden" name="id" value={app.id} /><input type="hidden" name="doc_id" value={x.id} />
+                  <input class="input !min-h-9 flex-1 min-w-40" name="note" placeholder="Lý do (nếu không đạt)" value={x.note ?? ''} />
+                  <button name="status" value="accepted" class="btn btn-brand sm">Đạt</button><button name="status" value="rejected" class="btn sm text-red-600 border-red-200">Không đạt</button></form>
+              </div>
+            ))}
+            {docs.length === 0 && <p class="text-sm text-slate-500">Chưa có giấy tờ nào.</p>}
+          </div></section>
+      </div>
+
+      <aside class="card p-5 lg:sticky lg:top-20"><h2 class="font-extrabold text-lg">Quyết định</h2>
+        {app.review_note && <p class="mt-2 text-sm rounded-lg bg-slate-50 p-3 whitespace-pre-line"><strong>Ghi chú trước:</strong> {app.review_note}</p>}
+        <p class="text-xs text-slate-500 mt-2">{app.reviewed_at ? `Xử lý lần cuối ${fmtDate(app.reviewed_at)}` : app.submitted_at ? `Gửi ${fmtDate(app.submitted_at)}` : 'Hồ sơ chưa gửi'}</p>
+        <form method="post" class="mt-3 grid gap-3"><input type="hidden" name="action" value="decide" /><input type="hidden" name="id" value={app.id} />
+          <label class="label" for="note">Ghi chú gửi cho đối tác (bắt buộc khi yêu cầu bổ sung hoặc từ chối)</label>
+          <textarea class="input" id="note" name="note" rows="4" maxlength="1000"></textarea>
+          <button name="decision" value="approved" class="btn btn-brand" data-c>Duyệt hồ sơ</button>
+          <button name="decision" value="need_info" class="btn btn-outline">Yêu cầu bổ sung</button>
+          <button name="decision" value="rejected" class="btn text-red-600 border-red-200" onclick="return confirm('Từ chối hồ sơ này?')">Từ chối</button>
+        </form>
+        <p class="mt-4"><a href="/admin/ops/applications" class="text-brand font-semibold text-sm">← Danh sách hồ sơ</a></p>
+      </aside>
+    </div>
+  )}
+</AdminLayout>

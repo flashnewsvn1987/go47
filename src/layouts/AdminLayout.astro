@@ -1,0 +1,92 @@
+---
+import '../styles/global.css';
+import { can } from '../lib/auth';
+import { first, safe } from '../lib/db';
+interface Props { title: string; mode?: 'cms' | 'ops' | 'home'; crumbs?: string[]; notice?: string }
+const { title, mode = 'home', crumbs = [], notice } = Astro.props;
+const user = Astro.locals.user!;
+const here = Astro.url.pathname;
+const cms = [
+  ['/admin/cms', 'Tổng quan', 'cms.access'], ['/admin/cms/posts', 'Bài viết', 'cms.posts.manage'], ['/admin/cms/pages', 'Trang', 'cms.pages.manage'],
+  ['/admin/cms/taxonomy', 'Chuyên mục và thẻ', 'cms.taxonomy.manage'],
+  ['/admin/cms/media', 'Thư viện media', 'cms.media.manage'], ['/admin/cms/menus', 'Menu', 'cms.settings.manage'], ['/admin/cms/banners', 'Banner', 'cms.banners.manage'],
+  ['/admin/cms/homepage', 'Trang chủ', 'cms.homepage.manage'], ['/admin/cms/theme', 'Giao diện', 'cms.theme.manage'], ['/admin/cms/seo', 'SEO', 'cms.seo.manage'],
+  ['/admin/cms/portal-customer', 'Cổng khách hàng', 'cms.portals.manage'], ['/admin/cms/portal-partner', 'Cổng đối tác', 'cms.portals.manage'], ['/admin/cms/settings', 'Cấu hình', 'cms.settings.manage'],
+];
+const ops = [
+  ['/admin/ops', 'Tổng quan', 'ops.access'], ['/admin/ops/bookings', 'Đơn và điều phối', 'ops.bookings.view'], ['/admin/ops/dispatch', 'Điều phối tự động', 'ops.dispatch.view'], ['/admin/ops/customers', 'Khách hàng', 'ops.customers.view'],
+  ['/admin/ops/drivers', 'Tài xế', 'ops.drivers.view'], ['/admin/ops/vehicles', 'Phương tiện', 'ops.vehicles.view'], ['/admin/ops/partners', 'Đối tác', 'ops.partners.manage'],
+  ['/admin/ops/applications', 'Hồ sơ đối tác', 'ops.applications.review'], ['/admin/ops/accounts', 'Tài khoản app', 'ops.accounts.manage'],
+  ['/admin/ops/pricing', 'Bảng giá', 'ops.pricing.manage'], ['/admin/ops/transactions', 'Giao dịch', 'ops.transactions.view'], ['/admin/ops/reports', 'Báo cáo', 'ops.reports.view'],
+];
+const sys = [['/admin/system/users', 'Người dùng', 'system.users.manage'], ['/admin/system/roles', 'Vai trò và phân quyền', 'system.roles.manage'], ['/admin/system/database', 'Cơ sở dữ liệu', 'system.users.manage'], ['/admin/audit', 'Nhật ký hoạt động', 'system.audit.view']].filter((i) => can(user, i[2]));
+const items = (mode === 'cms' ? cms : mode === 'ops' ? ops : []).filter((i) => can(user, i[2]));
+const unread = await safe(async () => (await first<{ n: number }>(Astro.locals.runtime.env.DB, 'SELECT COUNT(*) n FROM notifications WHERE read_at IS NULL'))?.n ?? 0, 0);
+const hasCms = can(user, 'cms.access'), hasOps = can(user, 'ops.access');
+const exact = (h: string) => here === h || (h.split('/').length > 3 && here.startsWith(h));
+---
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>{title} – GO47 Admin</title>
+  <link rel="icon" href="/favicon.png" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap" />
+  <style is:global>
+    body{background:#f1f5f9;font-family:'Montserrat',system-ui,sans-serif;color:#102A43}
+    .tbl{width:100%;border-collapse:collapse;font-size:.9rem}.tbl th{text-align:left;font-size:.78rem;color:#64748b;padding:.6rem .75rem;border-bottom:1px solid #e2e8f0;white-space:nowrap}
+    .tbl td{padding:.65rem .75rem;border-bottom:1px solid #f1f5f9;vertical-align:top}.tbl tr:hover td{background:#f8fafc}
+    .badge{display:inline-block;padding:.15rem .6rem;border-radius:999px;font-size:.75rem;font-weight:700;background:#e2e8f0}
+    .b-new,.b-pending{background:#fef3c7;color:#92400e}.b-completed,.b-verified,.b-approved,.b-published,.b-active,.b-available{background:#d1fae5;color:#065f46}
+    .b-submitted{background:#dbeafe;color:#1e40af}.b-need_info{background:#fef3c7;color:#92400e}.b-draft{background:#e2e8f0;color:#475569}
+    .b-cancelled,.b-rejected,.b-suspended,.b-blocked{background:#fee2e2;color:#991b1b}.b-in_progress,.b-assigned,.b-confirmed{background:#dbeafe;color:#1e40af}
+    .sb-collapsed #sidebar{width:68px}.sb-collapsed #sidebar .lbl{display:none}
+    .sm{min-height:36px;padding:.3rem .8rem;font-size:.85rem}
+  </style>
+</head>
+<body>
+<div class="flex min-h-screen" id="shell">
+  <aside id="sidebar" class="hidden md:flex flex-col w-64 shrink-0 bg-navy text-white sticky top-0 h-screen transition-[width]">
+    <div class="h-16 px-4 flex items-center gap-2 border-b border-white/10"><img src="/logos/go47-icon.png" alt="" class="h-8 w-auto" /><span class="lbl font-extrabold text-lg">GO47 Admin</span></div>
+    {(hasCms && hasOps) && (
+      <div class="lbl m-3 p-1 rounded-xl bg-white/10 grid grid-cols-2 text-sm font-bold">
+        <a href="/admin/cms" class={`text-center py-2 rounded-lg ${mode === 'cms' ? 'bg-accent' : ''}`}>Website</a>
+        <a href="/admin/ops" class={`text-center py-2 rounded-lg ${mode === 'ops' ? 'bg-accent' : ''}`}>Vận hành</a>
+      </div>
+    )}
+    <nav class="flex-1 overflow-y-auto px-3 py-2 grid gap-1 content-start" aria-label="Điều hướng admin">
+      {items.map((i) => <a href={i[0]} aria-current={exact(i[0]) ? 'page' : undefined} class={`px-3 py-2.5 rounded-lg font-semibold text-[15px] hover:bg-white/10 ${exact(i[0]) ? 'bg-white/15' : ''}`}><span class="lbl">{i[1]}</span><span class="sr-only md:hidden">{i[1]}</span></a>)}
+      {sys.length > 0 && <p class="lbl px-3 pt-4 pb-1 text-xs font-bold uppercase tracking-wide text-white/50">Hệ thống</p>}
+      {sys.map((i) => <a href={i[0]} aria-current={exact(i[0]) ? 'page' : undefined} class={`px-3 py-2.5 rounded-lg font-semibold text-[15px] hover:bg-white/10 ${exact(i[0]) ? 'bg-white/15' : ''}`}><span class="lbl">{i[1]}</span></a>)}
+    </nav>
+    <button id="collapse" class="m-3 py-2 rounded-lg bg-white/10 text-sm" aria-label="Thu gọn thanh bên">⇔<span class="lbl"> Thu gọn</span></button>
+  </aside>
+  <div class="flex-1 min-w-0 flex flex-col">
+    <header class="h-16 bg-white border-b border-slate-200 px-4 flex items-center gap-3 sticky top-0 z-20">
+      <nav class="md:hidden flex gap-1 overflow-x-auto text-sm font-semibold max-w-[55vw]" aria-label="Điều hướng nhanh">{[...items, ...sys].map((i) => <a href={i[0]} class="px-2 py-1 rounded whitespace-nowrap bg-slate-100">{i[1]}</a>)}</nav>
+      <ol class="hidden md:flex items-center gap-2 text-sm text-slate-500" aria-label="Breadcrumb">
+        <li><a href="/admin" class="hover:text-brand">Admin</a></li>{crumbs.map((c) => <li>/ <span class="text-navy font-semibold">{c}</span></li>)}
+      </ol>
+      <form action="/admin/search" method="get" role="search" class="hidden md:block ml-4 flex-1 max-w-md"><label class="sr-only" for="gsearch">Tìm kiếm toàn hệ thống</label>
+        <input id="gsearch" name="q" type="search" minlength="2" maxlength="60" placeholder="Tìm đơn, khách, tài xế, bài viết…" class="input !min-h-10 !rounded-full !bg-slate-50" autocomplete="off" /></form>
+      <div class="ml-auto flex items-center gap-3">
+        {(hasOps || hasCms) && <a href="/admin/notifications" class="relative px-3 py-2 rounded-lg hover:bg-slate-100 text-sm font-semibold" aria-label={`${unread} thông báo chưa đọc`}>Thông báo {unread > 0 && <span class="ml-1 bg-accent text-white rounded-full px-2 text-xs">{unread}</span>}</a>}
+        <details class="relative"><summary class="cursor-pointer font-semibold list-none px-3 py-2 rounded-lg hover:bg-slate-100">{user.name}</summary>
+          <div class="absolute right-0 mt-1 w-56 card p-2 shadow-lg"><p class="px-3 py-1 text-xs text-slate-500">{user.email}</p>
+            <form method="post" action="/admin/logout"><button class="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 font-semibold">Đăng xuất</button></form></div></details>
+      </div>
+    </header>
+    <main class="p-4 md:p-6 max-w-[1400px] w-full">
+      <h1 class="text-2xl font-extrabold mb-4">{title}</h1>
+      {notice && <p role="status" class="mb-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 px-4 py-3 font-semibold">{notice}</p>}
+      <slot />
+    </main>
+  </div>
+</div>
+<script is:inline>
+  (function(){var s=document.getElementById('shell'),k='go47.sidebar';try{if(localStorage.getItem(k)==='1')s.classList.add('sb-collapsed')}catch(e){}
+  document.getElementById('collapse').addEventListener('click',function(){var c=s.classList.toggle('sb-collapsed');try{localStorage.setItem(k,c?'1':'0')}catch(e){}})})();
+  document.addEventListener('submit',function(e){var m=e.target.getAttribute&&e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault()});
+</script>
+</body></html>

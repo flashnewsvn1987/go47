@@ -1,0 +1,48 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import PageHero from '../../components/public/PageHero.astro';
+import { getDB, first, all } from '../../lib/db';
+import { normPhone } from '../../lib/booking';
+import { rateLimit, clientIp } from '../../lib/rate';
+export const prerender = false;
+const labels: Record<string, string> = { new: 'Mới tiếp nhận', confirmed: 'Đã xác nhận', assigned: 'Đã có tài xế', in_progress: 'Đang thực hiện', completed: 'Hoàn tất', cancelled: 'Đã hủy' };
+const svc: Record<string, string> = { ride: 'Đặt xe', delivery: 'Giao hàng', cargo: 'Vận chuyển', rental: 'Xe hợp đồng' };
+const code = (Astro.url.searchParams.get('code') ?? '').trim().toUpperCase();
+const ph = normPhone(Astro.url.searchParams.get('phone') ?? '');
+let result: any = null, msg = '';
+if (code && ph) {
+  if (!(await rateLimit(Astro.locals.runtime.env.KV, `lookup:${clientIp(Astro.request)}`, 20, 3600))) msg = 'Bạn tra cứu quá nhiều lần. Vui lòng thử lại sau.';
+  else {
+    const db = getDB(Astro.locals);
+    result = await first(db, `SELECT b.code,b.service_code,b.status,b.pickup_address,b.dropoff_address,b.fare,b.created_at,b.history,d.name AS driver_name,d.phone AS driver_phone
+      FROM bookings b JOIN customers c ON c.id=b.customer_id LEFT JOIN drivers d ON d.id=b.driver_id WHERE b.code=? AND c.phone=?`, code, ph);
+    if (!result) msg = 'Không tìm thấy đơn. Hãy kiểm tra lại mã đơn và số điện thoại.';
+  }
+}
+const hist = result ? (() => { try { return JSON.parse(result.history); } catch { return []; } })() : [];
+---
+<PublicLayout title="Tra cứu đơn" noindex>
+  <PageHero title="Tra cứu đơn" text="Nhập mã đơn và số điện thoại đã dùng khi đặt." />
+  <div class="container-go py-10 max-w-xl">
+    <form method="get" class="card p-6 grid gap-4">
+      <div><label class="label" for="code">Mã đơn</label><input class="input uppercase" id="code" name="code" value={code} required placeholder="GOXXXXXXXX" /></div>
+      <div><label class="label" for="phone">Số điện thoại</label><input class="input" id="phone" name="phone" type="tel" value={ph} required /></div>
+      <button class="btn btn-brand">Tra cứu</button>
+    </form>
+    {msg && <p class="mt-4 font-semibold text-red-600" role="alert">{msg}</p>}
+    {result && (
+      <div class="card p-6 mt-6" role="status">
+        <p class="text-sm text-slate-500">{svc[result.service_code]} · {result.code}</p>
+        <p class="mt-1 text-2xl font-extrabold text-brand">{labels[result.status]}</p>
+        <dl class="mt-4 grid gap-2 text-sm">
+          <div><dt class="font-semibold inline">Điểm đón: </dt><dd class="inline">{result.pickup_address}</dd></div>
+          <div><dt class="font-semibold inline">Điểm đến: </dt><dd class="inline">{result.dropoff_address}</dd></div>
+          {result.fare && <div><dt class="font-semibold inline">Giá: </dt><dd class="inline">{new Intl.NumberFormat('vi-VN').format(result.fare)} đ</dd></div>}
+          {result.driver_name && <div><dt class="font-semibold inline">Tài xế: </dt><dd class="inline">{result.driver_name} · {result.driver_phone}</dd></div>}
+        </dl>
+        {result.service_code === 'ride' && ['new', 'confirmed', 'assigned', 'in_progress'].includes(result.status) && <a class="btn btn-accent w-full mt-4" href={`/theo-doi?code=${encodeURIComponent(result.code)}&phone=${encodeURIComponent(ph)}`}>Xem trực tiếp trên bản đồ</a>}
+        {hist.length > 0 && <ul class="mt-4 border-t pt-3 text-sm grid gap-1">{hist.map((h: any) => <li>{new Date(h.at).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })} – {h.event}</li>)}</ul>}
+      </div>
+    )}
+  </div>
+</PublicLayout>

@@ -1,0 +1,144 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { run } from '../../../lib/db';
+import { need, body, log } from '../../../lib/admin';
+import { getPartnerPortal, sanitizePartner, FIELD_DEFS, PTYPES, SERVICE_NAMES } from '../../../lib/portal';
+import { googleReady } from '../../../lib/google';
+export const prerender = false;
+const d = need(Astro, 'cms.portals.manage'); if (d) return d;
+const env = Astro.locals.runtime.env, db = env.DB;
+const TYPE_NAMES: Record<string, string> = { driver: 'Tài xế', vehicle: 'Chủ xe', company: 'Doanh nghiệp' };
+const NB = 6, NS = 6, NF = 10, ND = 16;
+
+if (Astro.request.method === 'POST') {
+  const { o, fd } = await body(Astro.request);
+  if (o.reset === '1') {
+    await run(db, "DELETE FROM settings WHERE key='portal_partner'");
+    await log(Astro, 'cms', 'portal.partner.reset', 'settings', 'portal_partner');
+    return Astro.redirect('/admin/cms/portal-partner?ok=reset');
+  }
+  const rows = <T,>(n: number, fn: (i: number) => T) => Array.from({ length: n }, (_, i) => fn(i));
+  const raw = {
+    methods: { phone: o.m_phone === 'on', google: o.m_google === 'on' },
+    landing: {
+      heroTitle: o.heroTitle, heroText: o.heroText, cta: o.cta, note: o.note,
+      benefits: rows(NB, (i) => ({ title: o[`b_t_${i}`], text: o[`b_x_${i}`] })).filter((x) => x.title),
+      steps: rows(NS, (i) => ({ title: o[`s_t_${i}`], text: o[`s_x_${i}`] })).filter((x) => x.title),
+      faq: rows(NF, (i) => ({ q: o[`f_q_${i}`], a: o[`f_a_${i}`] })).filter((x) => x.q && x.a),
+    },
+    types: PTYPES.map((c) => ({ code: c, label: o[`t_label_${c}`], description: o[`t_desc_${c}`], enabled: o[`t_on_${c}`] === 'on', order: Number(o[`t_order_${c}`]) || 9 }))
+      .sort((a, b) => a.order - b.order),
+    services: Object.keys(SERVICE_NAMES).map((c) => ({ code: c, enabled: o[`sv_${c}`] === 'on' })),
+    fields: Object.fromEntries(FIELD_DEFS.map((f) => [f.key, { enabled: o[`fd_on_${f.key}`] === 'on', required: o[`fd_req_${f.key}`] === 'on' }])),
+    documents: rows(ND, (i) => ({
+      order: Number(o[`d_order_${i}`]) || i + 1, code: o[`d_code_${i}`], label: o[`d_label_${i}`], hint: o[`d_hint_${i}`], group: o[`d_group_${i}`],
+      applies: fd.getAll(`d_apply_${i}`), required: o[`d_req_${i}`] === 'on', enabled: o[`d_on_${i}`] === 'on',
+    })).filter((x) => x.label).sort((a, b) => a.order - b.order),
+    review: { sla: o.sla, submittedMessage: o.submittedMessage, approvedMessage: o.approvedMessage, needInfoMessage: o.needInfoMessage, rejectedMessage: o.rejectedMessage },
+    home: { welcome: o.welcome, support: o.support },
+  };
+  await run(db, "INSERT INTO settings (key,value) VALUES ('portal_partner',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')", JSON.stringify(sanitizePartner(raw)));
+  await log(Astro, 'cms', 'portal.partner.update', 'settings', 'portal_partner');
+  return Astro.redirect('/admin/cms/portal-partner?ok=1');
+}
+
+const p = await getPartnerPortal(db);
+const pad = <T,>(a: T[], n: number) => [...a, ...Array(Math.max(0, n - a.length)).fill(null)].slice(0, n) as (T | null)[];
+const docs = pad(p.documents, Math.min(ND, p.documents.length + 3));
+const ok = Astro.url.searchParams.get('ok');
+const Sec = 'card p-5 grid gap-4';
+const Sum = 'font-extrabold text-lg cursor-pointer';
+---
+<AdminLayout title="Giao diện cổng đối tác" mode="cms" crumbs={['Website', 'Cổng đối tác']} notice={ok === 'reset' ? 'Đã khôi phục mặc định.' : ok ? 'Đã lưu. Thay đổi hiển thị ngay trên website.' : undefined}>
+  <div class="card p-4 mb-5 text-sm flex flex-wrap gap-x-6 gap-y-1 items-center">
+    <strong>Xem thử:</strong>
+    <a class="text-brand font-semibold" target="_blank" href="/doi-tac">Trang giới thiệu</a><a class="text-brand font-semibold" target="_blank" href="/doi-tac/dang-ky">Biểu mẫu đăng ký</a><a class="text-brand font-semibold" target="_blank" href="/doi-tac/ho-so">Trang hồ sơ</a>
+    <span class="text-slate-500">Google: {googleReady(env) ? 'đã cấu hình' : 'chưa cấu hình'} · SMS: {env.SMS_PROVIDER ?? 'chưa cấu hình'}</span>
+  </div>
+  <div class="rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm p-4 mb-5 max-w-4xl">Danh mục giấy tờ và nội dung mặc định chỉ là bản khởi tạo tham khảo từ yêu cầu phổ biến của các ứng dụng gọi xe. Hãy đối chiếu quy định vận tải địa phương và chính sách của GO47 trước khi mở đăng ký.</div>
+
+  <form method="post" class="grid gap-5 max-w-4xl">
+    <details class={Sec} open><summary class={Sum}>1. Đăng nhập và loại hình</summary>
+      <div class="flex flex-wrap gap-6 mt-3"><label class="flex gap-2 items-center font-semibold"><input type="checkbox" name="m_phone" checked={p.methods.phone} /> Số điện thoại (OTP)</label>
+        <label class="flex gap-2 items-center font-semibold"><input type="checkbox" name="m_google" checked={p.methods.google} /> Google / Gmail</label></div>
+      <div class="grid gap-2 mt-3">
+        <h3 class="font-bold">Loại hình đối tác (số nhỏ hiển thị trước)</h3>
+        {p.types.map((t, i) => (
+          <div class="grid gap-2 grid-cols-[56px_1fr] sm:grid-cols-[56px_150px_1fr_auto] items-center">
+            <input class="input !min-h-10" type="number" name={`t_order_${t.code}`} value={i + 1} aria-label="Thứ tự" />
+            <input class="input !min-h-10" name={`t_label_${t.code}`} value={t.label} maxlength="40" aria-label={`Tên ${TYPE_NAMES[t.code]}`} />
+            <input class="input !min-h-10" name={`t_desc_${t.code}`} value={t.description} maxlength="120" aria-label="Mô tả" />
+            <label class="flex gap-1 items-center text-sm"><input type="checkbox" name={`t_on_${t.code}`} checked={t.enabled} /> Nhận đăng ký</label>
+          </div>
+        ))}
+      </div>
+      <div class="mt-3"><h3 class="font-bold mb-2">Dịch vụ đối tác có thể chọn</h3>
+        <div class="flex flex-wrap gap-6">{p.services.map((s) => <label class="flex gap-2 items-center"><input type="checkbox" name={`sv_${s.code}`} checked={s.enabled} /> {SERVICE_NAMES[s.code]}</label>)}</div></div>
+    </details>
+
+    <details class={Sec}><summary class={Sum}>2. Trang giới thiệu đối tác (/doi-tac)</summary>
+      <div class="grid gap-4 mt-3">
+        <div><label class="label">Tiêu đề lớn</label><input class="input" name="heroTitle" value={p.landing.heroTitle} maxlength="100" /></div>
+        <div><label class="label">Mô tả</label><textarea class="input" name="heroText" rows="2" maxlength="240">{p.landing.heroText}</textarea></div>
+        <div class="grid gap-4 sm:grid-cols-2"><div><label class="label">Chữ nút đăng ký</label><input class="input" name="cta" value={p.landing.cta} maxlength="30" /></div>
+          <div><label class="label">Ghi chú dưới danh sách giấy tờ</label><input class="input" name="note" value={p.landing.note} maxlength="300" /></div></div>
+        <h3 class="font-bold">Lợi ích (xóa tiêu đề để bỏ)</h3>
+        {pad(p.landing.benefits, NB).map((b, i) => <div class="grid gap-2 sm:grid-cols-[1fr_2fr]"><input class="input !min-h-10" name={`b_t_${i}`} value={b?.title ?? ''} placeholder="Tiêu đề" maxlength="60" /><input class="input !min-h-10" name={`b_x_${i}`} value={b?.text ?? ''} placeholder="Nội dung" maxlength="200" /></div>)}
+        <h3 class="font-bold">Quy trình (theo thứ tự từ trên xuống)</h3>
+        {pad(p.landing.steps, NS).map((b, i) => <div class="grid gap-2 sm:grid-cols-[1fr_2fr]"><input class="input !min-h-10" name={`s_t_${i}`} value={b?.title ?? ''} placeholder="Tên bước" maxlength="60" /><input class="input !min-h-10" name={`s_x_${i}`} value={b?.text ?? ''} placeholder="Mô tả" maxlength="200" /></div>)}
+        <h3 class="font-bold">Câu hỏi thường gặp (cần cả câu hỏi và trả lời)</h3>
+        {pad(p.landing.faq, NF).map((b, i) => <div class="grid gap-2 sm:grid-cols-[1fr_2fr]"><input class="input !min-h-10" name={`f_q_${i}`} value={b?.q ?? ''} placeholder="Câu hỏi" maxlength="160" /><input class="input !min-h-10" name={`f_a_${i}`} value={b?.a ?? ''} placeholder="Trả lời" maxlength="500" /></div>)}
+      </div>
+    </details>
+
+    <details class={Sec}><summary class={Sum}>3. Trường thông tin trong biểu mẫu</summary>
+      <p class="text-sm text-slate-500 mt-2">Trường có khóa là bắt buộc để vận hành nên không thể tắt. Trường tắt sẽ không hiện ở biểu mẫu.</p>
+      <div class="overflow-x-auto mt-2"><table class="tbl"><thead><tr><th>Trường</th><th>Áp dụng cho</th><th>Hiện</th><th>Bắt buộc</th></tr></thead><tbody>
+        {FIELD_DEFS.map((f) => { const c = p.fields[f.key]; return (
+          <tr><td class="font-semibold">{f.label}{f.locked && <span class="ml-1 text-slate-400" title="Luôn bật">🔒</span>}</td><td class="text-xs">{f.applies.map((a) => TYPE_NAMES[a]).join(', ')}</td>
+            <td><input type="checkbox" name={`fd_on_${f.key}`} checked={c.enabled} disabled={f.locked} />{f.locked && <input type="hidden" name={`fd_on_${f.key}`} value="on" />}</td>
+            <td><input type="checkbox" name={`fd_req_${f.key}`} checked={c.required} disabled={f.locked} />{f.locked && <input type="hidden" name={`fd_req_${f.key}`} value="on" />}</td></tr>
+        ); })}
+      </tbody></table></div>
+    </details>
+
+    <details class={Sec}><summary class={Sum}>4. Giấy tờ cần tải lên</summary>
+      <p class="text-sm text-slate-500 mt-2">Xóa tên để bỏ một dòng; thêm giấy tờ mới ở dòng trống. Nhóm “phương tiện” chỉ bắt buộc với tài xế khi họ khai có xe riêng.</p>
+      <div class="grid gap-3 mt-2">
+        {docs.map((x, i) => (
+          <div class="rounded-xl border border-slate-200 p-3 grid gap-2">
+            <input type="hidden" name={`d_code_${i}`} value={x?.code ?? ''} />
+            <div class="grid gap-2 grid-cols-[56px_1fr] sm:grid-cols-[56px_1.2fr_1.6fr_140px]">
+              <input class="input !min-h-10" type="number" name={`d_order_${i}`} value={i + 1} aria-label="Thứ tự" />
+              <input class="input !min-h-10" name={`d_label_${i}`} value={x?.label ?? ''} placeholder="Tên giấy tờ" maxlength="60" />
+              <input class="input !min-h-10" name={`d_hint_${i}`} value={x?.hint ?? ''} placeholder="Hướng dẫn ngắn" maxlength="160" />
+              <select class="input !min-h-10" name={`d_group_${i}`}>{[['person', 'Cá nhân'], ['vehicle', 'Phương tiện'], ['business', 'Doanh nghiệp']].map(([v, l]) => <option value={v} selected={(x?.group ?? 'person') === v}>{l}</option>)}</select>
+            </div>
+            <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+              {PTYPES.map((t) => <label class="flex gap-1 items-center"><input type="checkbox" name={`d_apply_${i}`} value={t} checked={x ? x.applies.includes(t) : true} /> {TYPE_NAMES[t]}</label>)}
+              <label class="flex gap-1 items-center font-semibold"><input type="checkbox" name={`d_req_${i}`} checked={x?.required ?? false} /> Bắt buộc</label>
+              <label class="flex gap-1 items-center"><input type="checkbox" name={`d_on_${i}`} checked={x ? x.enabled : true} /> Đang dùng</label>
+            </div>
+          </div>
+        ))}
+      </div>
+    </details>
+
+    <details class={Sec}><summary class={Sum}>5. Thông báo trạng thái hồ sơ</summary>
+      <div class="grid gap-4 mt-3">
+        <div><label class="label">Thời gian xử lý dự kiến (hiển thị sau “thường …”)</label><input class="input" name="sla" value={p.review.sla} maxlength="60" /></div>
+        <div><label class="label">Khi đã gửi hồ sơ</label><input class="input" name="submittedMessage" value={p.review.submittedMessage} maxlength="300" /></div>
+        <div><label class="label">Khi được duyệt</label><input class="input" name="approvedMessage" value={p.review.approvedMessage} maxlength="300" /></div>
+        <div><label class="label">Khi cần bổ sung</label><input class="input" name="needInfoMessage" value={p.review.needInfoMessage} maxlength="300" /></div>
+        <div><label class="label">Khi chưa đạt</label><input class="input" name="rejectedMessage" value={p.review.rejectedMessage} maxlength="300" /></div>
+        <div class="grid gap-4 sm:grid-cols-2"><div><label class="label">Lời chào trang hồ sơ</label><input class="input" name="welcome" value={p.home.welcome} maxlength="100" /></div>
+          <div><label class="label">Dòng hỗ trợ</label><input class="input" name="support" value={p.home.support} maxlength="200" /></div></div>
+      </div>
+    </details>
+
+    <div class="flex gap-3 flex-wrap">
+      <button class="btn btn-brand">Lưu thay đổi</button>
+      <button class="btn btn-outline !border-red-300 !text-red-600" name="reset" value="1" onclick="return confirm('Khôi phục toàn bộ giao diện cổng đối tác về mặc định?')">Khôi phục mặc định</button>
+    </div>
+  </form>
+</AdminLayout>

@@ -1,0 +1,177 @@
+---
+import PublicLayout from '../layouts/PublicLayout.astro';
+import { getDB, all, safe, esc } from '../lib/db';
+import { POST_LIVE } from '../lib/cms';
+import { getBanners } from '../lib/banners';
+import PromoBanners from '../components/public/PromoBanners.astro';
+import { getHomeSections } from '../lib/homepage';
+import { getServices, getSite } from '../lib/site';
+import { getSessionUser, SESSION_COOKIE, can } from '../lib/auth';
+
+export const prerender = false;
+const db = getDB(Astro.locals);
+
+// Xem trước bản nháp: chỉ cho người có quyền quản lý trang chủ
+let preview = false;
+if (Astro.url.searchParams.get('preview') === '1') {
+  const t = Astro.cookies.get(SESSION_COOKIE)?.value;
+  const u = t ? await getSessionUser(db, t).catch(() => null) : null;
+  preview = can(u, 'cms.homepage.manage');
+}
+const [sections, services, site, heroBanners, promoBanners, news] = await Promise.all([
+  getHomeSections(db, preview), getServices(db), getSite(db), getBanners(db, 'home-hero', 1), getBanners(db, 'home-promo', 4),
+  safe(() => all<any>(db, `SELECT slug,title,excerpt,featured_image,publish_at,created_at FROM posts
+    WHERE ${POST_LIVE} AND noindex=0 ORDER BY COALESCE(publish_at,created_at) DESC LIMIT 3`), []),
+]);
+const icons: Record<string, string> = {
+  car: 'M5 11l1.5-4.5A2 2 0 018.4 5h7.2a2 2 0 011.9 1.5L19 11m-14 0h14m-14 0v6h2v-2h10v2h2v-6M8 14h.01M16 14h.01',
+  box: 'M21 8l-9-5-9 5m18 0l-9 5m9-5v8l-9 5m0-8L3 8m9 5v8M3 8v8l9 5',
+  truck: 'M3 6h11v10H3zM14 9h4l3 3v4h-7M7 19a2 2 0 100-4 2 2 0 000 4zm10 0a2 2 0 100-4 2 2 0 000 4z',
+  key: 'M15 7a4 4 0 11-3.9 4.9L4 19v2h3v-2h2v-2h2l1.9-1.9A4 4 0 0115 7z',
+};
+---
+<PublicLayout title={undefined} description="GO47 – taxi, giao hàng, vận chuyển hàng hóa và xe hợp đồng tại Tân Tiến, Đắk Lắk.">
+  {preview && <div class="bg-accent text-white text-center py-2 font-semibold text-sm">Đang xem bản nháp trang chủ – chưa công khai</div>}
+  {sections.filter((s) => s.enabled).map((s) => {
+    const c = s.content;
+    return (
+      <>
+        {s.key === 'hero' && (
+          <section class="relative overflow-hidden bg-navy text-white">
+            {heroBanners[0] && (heroBanners[0].image_desktop || heroBanners[0].image_mobile)
+              ? <picture>{heroBanners[0].image_mobile && heroBanners[0].image_desktop && <source media="(max-width: 767px)" srcset={heroBanners[0].image_mobile} />}
+                  <img src={heroBanners[0].image_desktop || heroBanners[0].image_mobile!} alt={heroBanners[0].alt || ''} class="absolute inset-0 w-full h-full object-cover opacity-35" fetchpriority="high" /></picture>
+              : c.image && <img src={c.image} alt="" class="absolute inset-0 w-full h-full object-cover opacity-35" fetchpriority="high" />}
+            <div class="slash-a w-40 h-[140%] -right-10 -top-10 hidden md:block"></div>
+            <div class="slash-b w-20 h-[140%] right-44 -top-16 hidden md:block"></div>
+            <div class="container-go relative py-16 md:py-28">
+              <h1 class="text-4xl md:text-6xl font-extrabold leading-[1.05] max-w-2xl whitespace-pre-line">{c.title}</h1>
+              <p class="mt-5 text-lg md:text-xl text-white/85 max-w-xl leading-relaxed">{c.text}</p>
+              <div class="mt-8 flex flex-wrap gap-3">
+                <a href={c.ctaHref} class="btn btn-accent">{c.ctaLabel}</a>
+                {c.cta2Label && <a href={c.cta2Href} class="btn btn-ghost">{c.cta2Label}</a>}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {s.key === 'booking' && (
+          <section class="container-go -mt-8 relative z-10">
+            <form action="/dat-xe" method="get" class="card shadow-xl p-4 md:p-5 grid gap-3 md:grid-cols-[1fr_1fr_auto] items-end">
+              <div><label class="label" for="q-pickup">Điểm đón</label><input class="input" id="q-pickup" name="pickup" placeholder="Bạn đang ở đâu?" required data-suggest="pickup" autocomplete="off" /></div>
+              <div><label class="label" for="q-dropoff">Điểm đến</label><input class="input" id="q-dropoff" name="dropoff" placeholder="Bạn muốn đến đâu?" required data-suggest="address" autocomplete="off" /></div>
+              <button class="btn btn-accent">{c.title}</button>
+            </form>
+          </section>
+        )}
+
+        {s.key === 'services' && services.length > 0 && (
+          <section class="container-go py-16">
+            <h2 class="text-3xl font-extrabold">{c.title}</h2>
+            <p class="mt-2 text-slate-600 max-w-xl">{c.text}</p>
+            <div class="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {services.map((sv) => (
+                <a href={sv.href} class="card p-6 group hover:border-brand transition-colors">
+                  <svg class="text-brand" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d={icons[sv.icon] ?? icons.car}/></svg>
+                  <h3 class="mt-4 text-lg font-bold group-hover:text-brand">{sv.name}</h3>
+                  <p class="mt-1 text-sm text-slate-600 leading-relaxed">{sv.description}</p>
+                </a>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {s.key === 'services' && <PromoBanners banners={promoBanners} />}
+
+        {s.key === 'about' && (
+          <section class="bg-slate-50 py-16">
+            <div class="container-go grid gap-10 md:grid-cols-2 items-center">
+              <div>
+                <h2 class="text-3xl font-extrabold">{c.title}</h2>
+                <p class="mt-4 text-slate-700 leading-relaxed max-w-prose">{c.text}</p>
+              </div>
+              <ul class="grid grid-cols-2 gap-3">
+                {(c.points as string[]).map((p) => <li class="card p-4 font-bold border-l-4 border-l-accent">{p}</li>)}
+              </ul>
+            </div>
+          </section>
+        )}
+
+        {s.key === 'how' && (
+          <section class="container-go py-16">
+            <h2 class="text-3xl font-extrabold">{c.title}</h2>
+            <ol class="mt-8 grid gap-4 md:grid-cols-3">
+              {(c.steps as { t: string; d: string }[]).map((st, i) => (
+                <li class="card p-6"><span class="inline-grid place-items-center w-9 h-9 rounded-full bg-brand text-white font-bold">{i + 1}</span>
+                  <h3 class="mt-4 font-bold text-lg">{st.t}</h3><p class="mt-1 text-slate-600">{st.d}</p></li>
+              ))}
+            </ol>
+          </section>
+        )}
+
+        {(s.key === 'driver' || s.key === 'partner') && (
+          <section class="container-go py-6">
+            <div class={`relative overflow-hidden rounded-3xl p-8 md:p-12 text-white ${s.key === 'driver' ? 'bg-brand' : 'bg-navy'}`}>
+              <div class="slash-b w-14 h-full -right-2 top-0 opacity-90 hidden sm:block"></div>
+              <h2 class="text-2xl md:text-3xl font-extrabold max-w-xl">{c.title}</h2>
+              <p class="mt-3 max-w-xl text-white/85 leading-relaxed">{c.text}</p>
+              <a href={c.ctaHref} class="btn btn-accent mt-6">{c.ctaLabel}</a>
+            </div>
+          </section>
+        )}
+
+        {s.key === 'testimonials' && (c.items as any[]).length > 0 && (
+          <section class="container-go py-16">
+            <h2 class="text-3xl font-extrabold">{c.title}</h2>
+            <div class="mt-8 grid gap-4 md:grid-cols-3">
+              {(c.items as any[]).map((t) => (
+                <figure class="card p-6"><blockquote class="leading-relaxed">“{t.quote}”</blockquote>
+                  <figcaption class="mt-4 font-bold">{t.name}{t.role && <span class="block text-sm font-normal text-slate-500">{t.role}</span>}</figcaption></figure>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {s.key === 'news' && news.length > 0 && (
+          <section class="container-go py-16">
+            <div class="flex items-end justify-between"><h2 class="text-3xl font-extrabold">{c.title}</h2><a href="/tin-tuc" class="font-semibold text-brand">Xem tất cả</a></div>
+            <div class="mt-8 grid gap-4 md:grid-cols-3">
+              {news.map((p) => (
+                <a href={`/tin-tuc/${p.slug}`} class="card overflow-hidden group">
+                  {p.featured_image && <img src={p.featured_image} alt="" loading="lazy" class="aspect-[16/9] w-full object-cover" />}
+                  <div class="p-5"><h3 class="font-bold text-lg group-hover:text-brand">{p.title}</h3>
+                    {p.excerpt && <p class="mt-2 text-sm text-slate-600 line-clamp-3">{p.excerpt}</p>}</div>
+                </a>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {s.key === 'faq' && (
+          <section class="bg-slate-50 py-16">
+            <div class="container-go max-w-3xl">
+              <h2 class="text-3xl font-extrabold">{c.title}</h2>
+              <div class="mt-6 grid gap-3">
+                {(c.items as { q: string; a: string }[]).map((f) => (
+                  <details class="card p-5 group"><summary class="font-bold cursor-pointer">{f.q}</summary><p class="mt-3 text-slate-700 leading-relaxed">{f.a}</p></details>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {s.key === 'contact' && (site.phone || site.email || site.address) && (
+          <section class="container-go py-16">
+            <h2 class="text-3xl font-extrabold">{c.title}</h2>
+            <div class="mt-6 grid gap-4 sm:grid-cols-3">
+              {site.address && <div class="card p-5"><p class="font-bold">Địa chỉ</p><p class="mt-1 text-slate-700">{site.address}</p></div>}
+              {site.phone && <div class="card p-5"><p class="font-bold">Điện thoại</p><a class="mt-1 block text-brand font-semibold" href={`tel:${site.phone.replace(/\s/g, '')}`}>{site.phone}</a></div>}
+              {site.email && <div class="card p-5"><p class="font-bold">Email</p><a class="mt-1 block text-brand font-semibold" href={`mailto:${site.email}`}>{site.email}</a></div>}
+            </div>
+          </section>
+        )}
+      </>
+    );
+  })}
+</PublicLayout>
+<script>import '../scripts/address-suggest';</script>

@@ -1,0 +1,21 @@
+---
+import PublicLayout from '../../../layouts/PublicLayout.astro';
+import PageHero from '../../../components/public/PageHero.astro';
+import { first } from '../../../lib/db';
+import { need } from '../../../lib/admin';
+import { renderContent } from '../../../lib/blocks';
+export const prerender = false;
+const type = Astro.url.searchParams.get('type') === 'page' ? 'page' : 'post';
+const d = need(Astro, type === 'page' ? 'cms.pages.manage' : 'cms.posts.manage'); if (d) return d;
+const id = Number(Astro.url.searchParams.get('id')) || 0;
+const row = await first<any>(Astro.locals.runtime.env.DB, `SELECT * FROM ${type === 'page' ? 'pages' : 'posts'} WHERE id=?`, id);
+if (!row) return new Response('Không tìm thấy nội dung', { status: 404 });
+const html = renderContent(row.content_format, row.content);
+---
+<PublicLayout title={row.title} noindex>
+  <div class="bg-accent text-white text-center py-2 font-semibold text-sm">Bản xem trước ({row.status === 'published' ? 'đã đăng' : 'chưa công khai'}) – chỉ nhân viên thấy</div>
+  {type === 'page'
+    ? <><PageHero title={row.title} /><div class="container-go py-10 max-w-3xl prose-go"><Fragment set:html={html} /></div></>
+    : <article class="container-go py-10 max-w-3xl"><h1 class="text-3xl md:text-5xl font-extrabold leading-tight">{row.title}</h1>
+        {row.featured_image && <img src={row.featured_image} alt="" class="mt-6 rounded-2xl w-full" />}<div class="mt-8 prose-go"><Fragment set:html={html} /></div></article>}
+</PublicLayout>

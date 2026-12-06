@@ -1,0 +1,36 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../lib/db';
+import { need, body, log, fmtDate } from '../../../lib/admin';
+export const prerender = false;
+const d = need(Astro, 'ops.accounts.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request), id = Number(o.id);
+  if (['active', 'blocked'].includes(o.status)) {
+    await run(db, 'UPDATE accounts SET status=? WHERE id=?', o.status, id);
+    if (o.status === 'blocked') await run(db, 'DELETE FROM account_sessions WHERE account_id=?', id); // đăng xuất ngay
+    await log(Astro, 'ops', 'account.status', 'account', id, o.status);
+  }
+  return Astro.redirect('/admin/ops/accounts?ok=1');
+}
+const q = Astro.url.searchParams.get('q')?.trim() ?? '';
+const rows = await all<any>(db, `SELECT a.*,(SELECT status FROM partner_applications p WHERE p.account_id=a.id) app_status,
+  (SELECT COUNT(*) FROM bookings b JOIN customers c ON c.id=b.customer_id WHERE c.account_id=a.id) orders FROM accounts a
+  WHERE (?1='' OR a.name LIKE '%'||?1||'%' OR a.phone LIKE '%'||?1||'%' OR a.email LIKE '%'||?1||'%') ORDER BY a.id DESC LIMIT 200`, q);
+const AS: Record<string, string> = { draft: 'Nháp', submitted: 'Chờ duyệt', need_info: 'Cần bổ sung', approved: 'Đã duyệt', rejected: 'Từ chối' };
+---
+<AdminLayout title="Tài khoản ứng dụng" mode="ops" crumbs={['Vận hành', 'Tài khoản app']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật.' : undefined}>
+  <form class="flex gap-2 mb-4"><input class="input !min-h-10 max-w-80" name="q" value={q} placeholder="Tên, số điện thoại hoặc email…" /><button class="btn btn-outline sm">Tìm</button></form>
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Tài khoản</th><th>Đăng nhập bằng</th><th>Đơn</th><th>Hồ sơ đối tác</th><th>Đăng nhập gần nhất</th><th>Trạng thái</th><th></th></tr></thead><tbody>
+    {rows.map((a) => (
+      <tr><td class="font-semibold">{a.name}<br /><span class="text-xs text-slate-500 font-normal">Tạo {fmtDate(a.created_at)}</span></td>
+        <td class="text-sm">{a.phone && <div>{a.phone} {a.phone_verified ? <span class="badge b-approved">xác minh</span> : null}</div>}{a.email && <div>{a.email} <span class="badge">Google</span></div>}</td>
+        <td>{a.orders}</td><td>{a.app_status ? <span class={`badge b-${a.app_status}`}>{AS[a.app_status]}</span> : '—'}</td><td>{fmtDate(a.last_login_at)}</td>
+        <td><span class={`badge b-${a.status}`}>{a.status === 'active' ? 'Hoạt động' : 'Đã khóa'}</span></td>
+        <td><form method="post" data-confirm={a.status === 'active' ? 'Khóa tài khoản này? Họ sẽ bị đăng xuất ngay.' : undefined}><input type="hidden" name="id" value={a.id} />
+          <button name="status" value={a.status === 'active' ? 'blocked' : 'active'} class="btn btn-outline sm">{a.status === 'active' ? 'Khóa' : 'Mở khóa'}</button></form></td></tr>
+    ))}
+    {rows.length === 0 && <tr><td colspan="7" class="text-center py-10 text-slate-500">Chưa có tài khoản nào.</td></tr>}
+  </tbody></table></div>
+</AdminLayout>

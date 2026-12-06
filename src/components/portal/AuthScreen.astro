@@ -1,0 +1,82 @@
+---
+import Icon from './Icon.astro';
+interface Props {
+  mode: 'login' | 'register'; next: string; methods: { phone: boolean; google: boolean }; googleReady: boolean;
+  title: string; subtitle: string; sideTitle: string; sideBullets: string[]; termsText: string; termsHref?: string;
+  switchHref?: string; switchLabel?: string; error?: string | null;
+}
+const { mode, next, methods, googleReady, title, subtitle, sideTitle, sideBullets, termsText, termsHref, switchHref, switchLabel, error } = Astro.props;
+const ERR: Record<string, string> = {
+  google_off: 'Đăng nhập bằng Google hiện chưa khả dụng. Vui lòng dùng số điện thoại.',
+  google_fail: 'Không đăng nhập được bằng Google. Vui lòng thử lại.',
+  google_cancel: 'Bạn đã hủy đăng nhập bằng Google.',
+  blocked: 'Tài khoản này đang bị khóa. Vui lòng liên hệ GO47.',
+};
+const showGoogle = methods.google && googleReady;
+---
+<section class="bg-slate-50">
+  <div class="container-go py-8 md:py-14 grid gap-8 md:grid-cols-2 items-center">
+    <aside class="hidden md:block relative overflow-hidden rounded-3xl bg-navy text-white p-10 min-h-[420px]">
+      <div class="slash-a w-20 h-72 -right-4 -top-10 opacity-90"></div><div class="slash-b w-10 h-72 right-20 -top-16"></div>
+      <h2 class="relative text-3xl font-extrabold leading-tight max-w-xs">{sideTitle}</h2>
+      <ul class="relative mt-8 grid gap-4">
+        {sideBullets.map((b) => <li class="flex gap-3 items-start"><span class="mt-0.5 grid place-items-center w-6 h-6 rounded-full bg-cyan text-navy shrink-0"><Icon name="check" size={14} /></span><span class="text-white/90">{b}</span></li>)}
+      </ul>
+    </aside>
+
+    <div id="auth" data-mode={mode} data-next={next} class="card p-6 md:p-8 w-full max-w-md mx-auto md:mx-0">
+      <h1 class="text-2xl md:text-3xl font-extrabold">{title}</h1>
+      <p class="mt-2 text-slate-600">{subtitle}</p>
+
+      {error && ERR[error] && <p role="alert" class="mt-4 rounded-xl bg-red-50 border border-red-200 text-red-800 px-4 py-3 text-sm font-semibold">{ERR[error]}</p>}
+
+      {showGoogle && (
+        <a href={`/api/auth/google/start?next=${encodeURIComponent(next)}`} class="btn btn-google w-full mt-6">
+          <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+          Tiếp tục với Google
+        </a>
+      )}
+      {showGoogle && methods.phone && <div class="my-5 flex items-center gap-3 text-xs text-slate-400"><span class="flex-1 h-px bg-slate-200"></span>hoặc<span class="flex-1 h-px bg-slate-200"></span></div>}
+
+      {methods.phone && (
+        <div class={showGoogle ? '' : 'mt-6'}>
+          <p data-err role="alert" class="text-red-600 font-semibold text-sm min-h-5 mb-1"></p>
+
+          <form data-step="phone" class="grid gap-4" novalidate>
+            {mode === 'register' && <div><label class="label" for="a-name">Họ và tên</label><input id="a-name" name="name" class="input" autocomplete="name" /></div>}
+            <div>
+              <label class="label" for="a-phone">Số điện thoại</label>
+              <div class="flex">
+                <span class="grid place-items-center px-3 border-[1.5px] border-r-0 border-slate-300 rounded-l-[10px] bg-slate-50 font-semibold text-sm">+84</span>
+                <input id="a-phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel-national" class="input !rounded-l-none" placeholder="912 345 678" />
+              </div>
+            </div>
+            {mode === 'register' && (
+              <label class="flex gap-2 items-start text-sm"><input type="checkbox" name="terms" class="mt-1 accent-[var(--c-brand)]" /><span>Tôi đồng ý với điều khoản sử dụng và chính sách bảo mật.</span></label>
+            )}
+            <button class="btn btn-accent w-full" type="submit">Nhận mã OTP</button>
+          </form>
+
+          <form data-step="otp" class="grid gap-4" hidden novalidate>
+            <p class="text-sm text-slate-600">Mã 6 số đã gửi đến <strong data-phone-label></strong>. <button type="button" data-back class="text-brand font-semibold underline">Đổi số</button></p>
+            <div><label class="label" for="a-code">Mã xác thực</label>
+              <input id="a-code" name="code" class="input text-center text-2xl tracking-[.5em] font-bold" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" /></div>
+            <button class="btn btn-accent w-full" type="submit">Xác nhận</button>
+            <button type="button" data-resend class="text-sm font-semibold text-brand disabled:text-slate-400" disabled>Gửi lại mã</button>
+          </form>
+
+          <form data-step="name" class="grid gap-4" hidden novalidate>
+            <p class="text-sm text-slate-600">Số điện thoại chưa có tài khoản. Hoàn tất thông tin để tạo tài khoản mới.</p>
+            <div><label class="label" for="a-name2">Họ và tên</label><input id="a-name2" name="name" class="input" autocomplete="name" /></div>
+            <label class="flex gap-2 items-start text-sm"><input type="checkbox" name="terms" class="mt-1 accent-[var(--c-brand)]" /><span>Tôi đồng ý với điều khoản sử dụng và chính sách bảo mật.</span></label>
+            <button class="btn btn-accent w-full" type="submit">Tạo tài khoản</button>
+          </form>
+        </div>
+      )}
+
+      <p class="mt-5 text-xs text-slate-500 leading-relaxed">{termsText} {termsHref && <a href={termsHref} class="text-brand underline">Xem chi tiết</a>}</p>
+      {switchHref && <p class="mt-4 text-sm text-center">{switchLabel} <a href={switchHref} class="text-brand font-bold">{mode === 'login' ? 'Đăng ký' : 'Đăng nhập'}</a></p>}
+    </div>
+  </div>
+</section>
+<script>import '../../scripts/auth';</script>

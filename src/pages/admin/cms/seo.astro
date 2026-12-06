@@ -1,0 +1,63 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../lib/db';
+import { need, body, log } from '../../../lib/admin';
+import { getSeo, okUrl, cleanRobotsExtra } from '../../../lib/seo';
+import { POST_LIVE } from '../../../lib/cms';
+export const prerender = false;
+const d = need(Astro, 'cms.seo.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+let error = '';
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request);
+  const urls = [o.ogImage, o.twitter, o.facebook].filter(Boolean);
+  if (urls.some((u) => !okUrl(u))) error = 'Liên kết phải bắt đầu bằng / hoặc https://';
+  else {
+    const v = { titleSuffix: o.titleSuffix?.slice(0, 40) || 'GO47', defaultDescription: o.defaultDescription?.slice(0, 160) || '', ogImage: o.ogImage || '/og-default.png',
+      twitter: o.twitter || '', facebook: o.facebook || '', robotsExtra: cleanRobotsExtra(o.robotsExtra ?? ''), orgName: o.orgName?.slice(0, 60) || 'GO47', localBusiness: !!o.localBusiness };
+    await run(db, "INSERT INTO settings (key,value,updated_at) VALUES ('seo',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", JSON.stringify(v));
+    await log(Astro, 'cms', 'seo.update', 'settings', 'seo');
+    return Astro.redirect('/admin/cms/seo?ok=1');
+  }
+}
+const seo = await getSeo(db);
+// Kiểm tra SEO: nội dung thiếu mô tả / ảnh đại diện / tiêu đề quá dài
+const [posts, pages] = await Promise.all([
+  all<any>(db, `SELECT id,title,seo_title,seo_description,excerpt,featured_image,noindex FROM posts WHERE ${POST_LIVE} ORDER BY updated_at DESC LIMIT 100`),
+  all<any>(db, "SELECT id,title,seo_title,seo_description,noindex FROM pages WHERE status='published' ORDER BY updated_at DESC LIMIT 100"),
+]);
+const issues: { kind: string; id: number; title: string; problems: string[]; href: string }[] = [];
+for (const p of posts) { const pr = [];
+  if (!p.seo_description && !p.excerpt) pr.push('Thiếu mô tả SEO'); if ((p.seo_title || p.title).length > 70) pr.push('Tiêu đề > 70 ký tự'); if (!p.featured_image) pr.push('Chưa có ảnh đại diện'); if (p.noindex) pr.push('Đang ẩn khỏi tìm kiếm');
+  if (pr.length) issues.push({ kind: 'Bài viết', id: p.id, title: p.title, problems: pr, href: `/admin/cms/posts/edit?id=${p.id}` }); }
+for (const p of pages) { const pr = [];
+  if (!p.seo_description) pr.push('Thiếu mô tả SEO'); if ((p.seo_title || p.title).length > 70) pr.push('Tiêu đề > 70 ký tự'); if (p.noindex) pr.push('Đang ẩn khỏi tìm kiếm');
+  if (pr.length) issues.push({ kind: 'Trang', id: p.id, title: p.title, problems: pr, href: `/admin/cms/pages/edit?id=${p.id}` }); }
+---
+<AdminLayout title="SEO" mode="cms" crumbs={['Website', 'SEO']} notice={Astro.url.searchParams.get('ok') ? 'Đã lưu cấu hình SEO.' : undefined}>
+  <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <form method="post" class="card p-5 grid gap-4 content-start">
+      <h2 class="font-bold text-lg">Cấu hình chung</h2>
+      {error && <p role="alert" class="text-red-600 font-semibold">{error}</p>}
+      <div><label class="label" for="titleSuffix">Hậu tố tiêu đề (ví dụ: “Đặt xe | GO47”)</label><input class="input" id="titleSuffix" name="titleSuffix" maxlength="40" value={seo.titleSuffix} /></div>
+      <div><label class="label" for="defaultDescription">Mô tả mặc định (≤ 160 ký tự)</label><textarea class="input" id="defaultDescription" name="defaultDescription" maxlength="160">{seo.defaultDescription}</textarea></div>
+      <div><label class="label" for="ogImage">Ảnh chia sẻ mặc định (Open Graph, 1200×630)</label><input class="input" id="ogImage" name="ogImage" value={seo.ogImage} /></div>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div><label class="label" for="facebook">Trang Facebook</label><input class="input" id="facebook" name="facebook" value={seo.facebook} placeholder="https://facebook.com/…" /></div>
+        <div><label class="label" for="twitter">Trang X/Twitter</label><input class="input" id="twitter" name="twitter" value={seo.twitter} placeholder="https://x.com/…" /></div>
+      </div>
+      <div><label class="label" for="orgName">Tên tổ chức (dữ liệu có cấu trúc)</label><input class="input" id="orgName" name="orgName" maxlength="60" value={seo.orgName} /></div>
+      <label class="flex items-center gap-2 font-semibold"><input type="checkbox" name="localBusiness" value="1" checked={seo.localBusiness} class="w-5 h-5" /> Gắn dữ liệu doanh nghiệp địa phương (LocalBusiness)</label>
+      <div><label class="label" for="robotsExtra">Quy tắc robots.txt bổ sung (mỗi dòng: Disallow: /duong-dan hoặc Allow: /duong-dan)</label><textarea class="input font-mono text-sm" id="robotsExtra" name="robotsExtra">{seo.robotsExtra}</textarea>
+        <p class="text-xs text-slate-500 mt-1">Dòng không hợp lệ sẽ tự bị loại. Hệ thống luôn chặn /admin, /api và các trang tài khoản.</p></div>
+      <button class="btn btn-brand justify-self-start">Lưu cấu hình</button>
+      <p class="text-sm text-slate-600">Sitemap tự động: <a class="text-brand underline" href="/sitemap.xml" target="_blank" rel="noopener">/sitemap.xml</a> · <a class="text-brand underline" href="/robots.txt" target="_blank" rel="noopener">/robots.txt</a>. Tiêu đề, mô tả, canonical, Open Graph, Twitter Card, BreadcrumbList, Article và Organization đều tự sinh.</p>
+    </form>
+    <section class="card p-5 content-start">
+      <h2 class="font-bold text-lg mb-3">Kiểm tra nội dung ({issues.length} mục cần xem)</h2>
+      {issues.length === 0 ? <p class="text-slate-600">Tất cả nội dung đã đăng đều đủ thông tin SEO cơ bản.</p> : (
+        <ul class="grid gap-2 max-h-[600px] overflow-y-auto">{issues.map((i) => <li class="border border-slate-200 rounded-xl p-3"><a class="font-semibold text-brand" href={i.href}>{i.title}</a> <span class="chip">{i.kind}</span>
+          <p class="text-sm text-slate-600 mt-1">{i.problems.join(' · ')}</p></li>)}</ul>)}
+    </section>
+  </div>
+</AdminLayout>

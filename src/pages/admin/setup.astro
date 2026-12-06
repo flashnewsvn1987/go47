@@ -1,0 +1,56 @@
+---
+import '../../styles/global.css';
+import { first } from '../../lib/db';
+import { hashPassword, sha256 } from '../../lib/auth';
+import { rateLimit, clientIp } from '../../lib/rate';
+import { applyMigrations } from '../../lib/migrations-data-run';
+export const prerender = false;
+const env = Astro.locals.runtime.env, db = env.DB;
+const hasUsers = async () => { try { return ((await first<{ n: number }>(db, 'SELECT COUNT(*) n FROM users'))?.n ?? 0) > 0; } catch { return false; } };   // bảng chưa có = chưa cài
+if (await hasUsers()) return Astro.redirect('/admin/login');
+const configured = !!env.SETUP_CODE && env.SETUP_CODE.length >= 8;
+let error = '', done = false;
+if (Astro.request.method === 'POST' && configured) {
+  const fd = await Astro.request.formData(); const g = (k: string) => String(fd.get(k) ?? '').trim();
+  const email = g('email').toLowerCase(), name = g('name').slice(0, 80) || 'Super Admin', pw = String(fd.get('password') ?? '');
+  if (!(await rateLimit(env.KV, `setup:${clientIp(Astro.request)}`, 8, 900))) error = 'Thử quá nhiều lần. Vui lòng đợi 15 phút.';
+  else if ((await sha256(g('code'))) !== (await sha256(env.SETUP_CODE!))) error = 'Mã cài đặt chưa đúng.';
+  else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) error = 'Email chưa hợp lệ.';
+  else if (pw.length < 10) error = 'Mật khẩu tối thiểu 10 ký tự.';
+  else if (pw !== String(fd.get('password2') ?? '')) error = 'Hai mật khẩu chưa giống nhau.';
+  else {
+    try {
+      await applyMigrations(db);   // tạo toàn bộ bảng dữ liệu
+      if (await hasUsers()) return Astro.redirect('/admin/login');
+      const r = await db.prepare('INSERT INTO users (email,name,password_hash) VALUES (?,?,?)').bind(email, name, await hashPassword(pw)).run();
+      await db.prepare("INSERT INTO user_roles (user_id,role_id) SELECT ?,id FROM roles WHERE code='SUPER_ADMIN'").bind(r.meta.last_row_id).run();
+      done = true;
+    } catch (e) { error = 'Không cài đặt được: ' + (e as Error).message; }
+  }
+}
+---
+<html lang="vi"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="robots" content="noindex" />
+<title>Cài đặt GO47</title><link rel="icon" href="/favicon.png" /></head>
+<body class="min-h-screen bg-navy grid place-items-center p-4">
+  <div class="card w-full max-w-md p-7 grid gap-4">
+    <img src="/logos/go47-logo-full.png" alt="GO47" class="h-12 w-auto justify-self-start" />
+    <h1 class="text-xl font-extrabold">Cài đặt GO47 lần đầu</h1>
+    {done && <div class="grid gap-3"><p class="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 px-4 py-3 font-semibold">Đã tạo cơ sở dữ liệu và tài khoản Super Admin.</p><a class="btn btn-brand" href="/admin/login">Đăng nhập quản trị</a>
+      <p class="text-sm text-slate-600">Gợi ý: xóa biến SETUP_CODE trong Cloudflare sau khi cài xong.</p></div>}
+    {!done && !configured && (
+      <div class="grid gap-2 text-sm"><p class="font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">Chưa có mã cài đặt.</p>
+        <p>Trong Cloudflare: <b>Workers &amp; Pages → go47 → Settings → Variables and Secrets → Add</b>. Loại <b>Secret</b>, tên <code>SETUP_CODE</code>, giá trị là một chuỗi bạn tự đặt (từ 8 ký tự). Bấm Deploy, rồi tải lại trang này.</p></div>
+    )}
+    {!done && configured && (
+      <form method="post" class="grid gap-3">
+        {error && <p role="alert" class="text-red-600 font-semibold">{error}</p>}
+        <div><label class="label" for="code">Mã cài đặt (SETUP_CODE)</label><input class="input" id="code" name="code" type="password" required autocomplete="off" /></div>
+        <div><label class="label" for="email">Email quản trị</label><input class="input" id="email" name="email" type="email" required autocomplete="username" /></div>
+        <div><label class="label" for="name">Tên hiển thị</label><input class="input" id="name" name="name" maxlength="80" /></div>
+        <div><label class="label" for="password">Mật khẩu (từ 10 ký tự)</label><input class="input" id="password" name="password" type="password" minlength="10" required autocomplete="new-password" /></div>
+        <div><label class="label" for="password2">Nhập lại mật khẩu</label><input class="input" id="password2" name="password2" type="password" minlength="10" required autocomplete="new-password" /></div>
+        <button class="btn btn-brand">Tạo cơ sở dữ liệu và tài khoản</button>
+      </form>
+    )}
+  </div>
+</body></html>

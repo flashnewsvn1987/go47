@@ -1,0 +1,31 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { need, log } from '../../../lib/admin';
+import { applyMigrations, pendingMigrations } from '../../../lib/migrations-data-run';
+import { storageKind } from '../../../lib/storage';
+export const prerender = false;
+const d = need(Astro, 'system.users.manage'); if (d) return d;
+const env = Astro.locals.runtime.env;
+let msg = '', err = '';
+if (Astro.request.method === 'POST') {
+  try { const r = await applyMigrations(env.DB); await log(Astro, 'system', 'db.migrate', 'database', 'd1', r.applied.join(',') || 'không có gì mới'); msg = r.applied.length ? `Đã cập nhật: ${r.applied.join(', ')}` : 'Cơ sở dữ liệu đã ở phiên bản mới nhất.'; }
+  catch (e) { err = (e as Error).message; }
+}
+const list = await pendingMigrations(env.DB);
+const pending = list.filter((m) => !m.applied).length;
+const kind = storageKind(env);
+---
+<AdminLayout title="Cơ sở dữ liệu và lưu trữ" mode="home" crumbs={['Hệ thống', 'Cơ sở dữ liệu']}>
+  {msg && <p role="status" class="mb-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 px-4 py-3 font-semibold">{msg}</p>}
+  {err && <p role="alert" class="mb-4 rounded-xl bg-red-50 border border-red-200 text-red-800 px-4 py-3 font-semibold">{err}</p>}
+  <div class="grid gap-4 lg:grid-cols-2">
+    <section class="card p-5"><h2 class="font-bold mb-2">Phiên bản dữ liệu (D1)</h2>
+      <ul class="grid gap-1 text-sm">{list.map((m) => <li><span class={`badge ${m.applied ? 'b-completed' : 'b-pending'}`}>{m.applied ? 'Đã chạy' : 'Chờ chạy'}</span> <code>{m.name}</code></li>)}</ul>
+      <form method="post" class="mt-4"><button class="btn btn-brand" disabled={pending === 0}>{pending ? `Cập nhật ${pending} bản mới` : 'Đã mới nhất'}</button></form>
+      <p class="text-xs text-slate-500 mt-2">Sau khi cập nhật mã nguồn từ GitHub có thêm tệp migration, vào đây bấm cập nhật. Mỗi bản chạy nguyên tử: lỗi thì hoàn tác, không hỏng dữ liệu.</p></section>
+    <section class="card p-5"><h2 class="font-bold mb-2">Nơi lưu ảnh và giấy tờ</h2>
+      <p><span class={`badge ${kind === 'r2' ? 'b-completed' : 'b-pending'}`}>{kind === 'r2' ? 'Cloudflare R2' : 'Workers KV (không cần thẻ)'}</span></p>
+      {kind === 'kv' && <p class="text-sm text-slate-600 mt-2">Đang dùng KV: mỗi tệp tối đa 25 MB, gói miễn phí cho 1.000 lượt tải lên/ngày và 1 GB dung lượng. Khi có thẻ thanh toán và bật R2, chỉ cần thêm binding R2 (xem README) — tệp mới sẽ lưu vào R2.</p>}
+    </section>
+  </div>
+</AdminLayout>

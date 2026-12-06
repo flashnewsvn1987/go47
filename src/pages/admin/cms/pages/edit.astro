@@ -1,0 +1,61 @@
+---
+import AdminLayout from '../../../../layouts/AdminLayout.astro';
+import BlockEditor from '../../../../components/admin/BlockEditor.astro';
+import { all, first, run } from '../../../../lib/db';
+import { need, body, log } from '../../../../lib/admin';
+import { cleanHtml, slugify } from '../../../../lib/sanitize';
+import { normalizeBlocks } from '../../../../lib/blocks';
+export const prerender = false;
+const d = need(Astro, 'cms.pages.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+const id = Number(Astro.url.searchParams.get('id')) || 0;
+const TEMPLATES: [string, string][] = [['default', 'Mặc định (có tiêu đề lớn)'], ['wide', 'Rộng (nội dung toàn khung)'], ['landing', 'Landing (không tiêu đề, dùng khối làm nội dung chính)']];
+const RESERVED = ['admin', 'api', 'media', 'dat-xe', 'giao-hang', 'van-chuyen', 'xe-hop-dong', 'dang-ky-tai-xe', 'doi-tac', 'tin-tuc', 'lien-he', 'tra-cuu', 'dang-nhap', 'dang-ky', 'tai-khoan'];
+let error = '', draft: Record<string, string> | null = null;
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request);
+  const title = o.title?.slice(0, 200), slug = slugify(o.slug || o.title || ''), status = o.status === 'published' ? 'published' : 'draft';
+  const format = o.content_format === 'blocks' ? 'blocks' : 'html';
+  const template = TEMPLATES.some((t) => t[0] === o.template) ? o.template : 'default';
+  if (!title) error = 'Vui lòng nhập tiêu đề.';
+  else if (RESERVED.includes(slug)) error = 'Slug này trùng với một đường dẫn hệ thống, hãy chọn slug khác.';
+  else try {
+    const c = format === 'blocks' ? JSON.stringify(normalizeBlocks(o.blocks)) : cleanHtml(o.content ?? '');
+    const args = [title, slug, template, c, format, status, o.seo_title || null, o.seo_description || null, o.noindex ? 1 : 0] as const;
+    if (id) await run(db, `UPDATE pages SET title=?,slug=?,template=?,content=?,content_format=?,status=?,seo_title=?,seo_description=?,noindex=?,updated_at=datetime('now') WHERE id=?`, ...args, id);
+    else await run(db, 'INSERT INTO pages (title,slug,template,content,content_format,status,seo_title,seo_description,noindex) VALUES (?,?,?,?,?,?,?,?,?)', ...args);
+    await log(Astro, 'cms', id ? 'page.update' : 'page.create', 'page', id || slug);
+    return Astro.redirect('/admin/cms/pages?ok=1');
+  } catch (e) { error = String((e as Error).message).includes('UNIQUE') ? 'Slug đã tồn tại.' : 'Không lưu được trang.'; draft = o; }
+  draft = draft ?? o;
+}
+const row = id ? await first<any>(db, 'SELECT * FROM pages WHERE id=?', id) : null;
+if (id && !row) return Astro.redirect('/admin/cms/pages');
+const v: any = { content_format: 'blocks', ...(row ?? {}), ...(draft ?? {}) };
+const format: 'blocks' | 'html' = v.content_format === 'blocks' ? 'blocks' : 'html';
+const blocksJson = format === 'blocks' ? JSON.stringify(normalizeBlocks(draft?.blocks ?? v.content ?? '[]')) : '[]';
+const imgs = await all<any>(db, "SELECT key,filename FROM media WHERE mime LIKE 'image/%' ORDER BY id DESC LIMIT 80");
+---
+<AdminLayout title={id ? 'Sửa trang' : 'Trang mới'} mode="cms" crumbs={['Website', 'Trang', id ? 'Sửa' : 'Mới']}>
+  <form method="post" class="card p-5 grid gap-4 max-w-6xl">
+    <input type="hidden" name="content_format" value={format} />
+    {error && <p role="alert" class="text-red-600 font-semibold">{error}</p>}
+    <div class="grid gap-4 sm:grid-cols-2">
+      <div><label class="label" for="title">Tiêu đề</label><input class="input" id="title" name="title" required value={v.title ?? ''} /></div>
+      <div><label class="label" for="slug">Slug (trang hiển thị tại /p/slug; “gioi-thieu” thay trang Giới thiệu)</label><input class="input" id="slug" name="slug" value={v.slug ?? ''} /></div>
+    </div>
+    <div class="grid gap-4 sm:grid-cols-2">
+      <div><label class="label" for="template">Mẫu trang</label><select class="input" id="template" name="template">{TEMPLATES.map(([k, l]) => <option value={k} selected={k === (v.template ?? 'default')}>{l}</option>)}</select></div>
+      <div><label class="label" for="status">Trạng thái</label><select class="input" id="status" name="status"><option value="draft" selected={v.status !== 'published'}>Nháp</option><option value="published" selected={v.status === 'published'}>Đã đăng</option></select></div>
+    </div>
+    {format === 'blocks'
+      ? <BlockEditor value={blocksJson} media={imgs} />
+      : <div><label class="label" for="content">Nội dung (HTML – trang cũ)</label><textarea class="input !min-h-[320px] font-mono text-sm" id="content" name="content">{v.content ?? ''}</textarea></div>}
+    <div class="grid gap-4 sm:grid-cols-2">
+      <div><label class="label" for="seo_title">Tiêu đề SEO</label><input class="input" id="seo_title" name="seo_title" maxlength="70" value={v.seo_title ?? ''} /></div>
+      <div><label class="label" for="seo_description">Mô tả SEO</label><input class="input" id="seo_description" name="seo_description" maxlength="160" value={v.seo_description ?? ''} /></div>
+    </div>
+    <label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" name="noindex" value="1" checked={!!v.noindex} class="w-5 h-5" /> Không cho công cụ tìm kiếm lập chỉ mục</label>
+    <div class="flex flex-wrap gap-2"><button class="btn btn-brand">Lưu trang</button>{id && <a class="btn btn-outline" href={`/admin/cms/preview?type=page&id=${id}`} target="_blank" rel="noopener">Xem trước bản đã lưu</a>}</div>
+  </form>
+</AdminLayout>

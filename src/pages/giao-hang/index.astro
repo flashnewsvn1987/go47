@@ -1,0 +1,44 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import PageHero from '../../components/public/PageHero.astro';
+import FormShell from '../../components/shared/FormShell.astro';
+import Field from '../../components/shared/Field.astro';
+import { getDB } from '../../lib/db';
+import { vehicleOptions } from '../../lib/booking';
+export const prerender = false;
+const v = await vehicleOptions(getDB(Astro.locals), 'delivery').catch(() => []);
+---
+<PublicLayout title="Giao hàng" description="Gửi bưu kiện và hàng hóa nhỏ trong ngày với GO47.">
+  <PageHero title="Giao hàng" text="Điền thông tin người gửi, người nhận và hàng hóa. Bạn có thể đính kèm tối đa 5 ảnh." />
+  <div class="container-go py-10 max-w-3xl">
+    <FormShell api="/api/deliveries" submit="Gửi yêu cầu giao hàng" estimate="delivery">
+      <h2 class="font-bold text-lg">Người gửi</h2>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <Field label="Họ tên người gửi" name="senderName" required autocomplete="name" />
+        <Field label="Số điện thoại người gửi" name="senderPhone" type="tel" required inputmode="tel" />
+      </div>
+      <Field label="Địa chỉ lấy hàng" name="pickup" required suggest="pickup" placeholder="Gõ tên đường, chợ, trường học…" />
+      <h2 class="font-bold text-lg mt-2">Người nhận</h2>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <Field label="Họ tên người nhận" name="recipientName" required />
+        <Field label="Số điện thoại người nhận" name="recipientPhone" type="tel" required inputmode="tel" />
+      </div>
+      <Field label="Địa chỉ giao hàng" name="dropoff" required suggest="address" placeholder="Gõ tên đường, chợ, trường học…" />
+      <h2 class="font-bold text-lg mt-2">Hàng hóa</h2>
+      <Field label="Mô tả hàng hóa" name="packageDesc" required placeholder="Ví dụ: 2 thùng trái cây, dễ vỡ" />
+      <div class="grid gap-4 sm:grid-cols-3">
+        <Field label="Khối lượng (kg)" name="weightKg" type="number" inputmode="decimal" />
+        <Field label="Thu hộ COD (đ)" name="codAmount" type="number" inputmode="numeric" />
+        <Field label="Loại xe" name="vehicle" required options={v.map((x) => ({ value: x.vehicle_category, label: x.label }))} />
+      </div>
+      <Field label="Ảnh hàng hóa" name="photosInput" type="file" accept="image/jpeg,image/png,image/webp" multiple upload hint="JPG, PNG hoặc WebP, tối đa 5 MB mỗi ảnh." />
+      <Field label="Quãng đường (km)" name="distanceKm" type="number" inputmode="decimal" hint="Tùy chọn. Bấm “Ước tính” để tự tính." />
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="button" class="btn btn-outline" data-estimate-btn>Ước tính phí</button>
+        <p data-estimate-out class="font-semibold" aria-live="polite"></p>
+      </div>
+      <Field label="Ghi chú" name="note" textarea />
+    </FormShell>
+  </div>
+  <script>import '../../scripts/estimate';</script>
+</PublicLayout>

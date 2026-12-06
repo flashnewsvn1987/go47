@@ -1,0 +1,41 @@
+---
+import '../../styles/global.css';
+import { first } from '../../lib/db';
+import { verifyPassword, hashPassword, createSession, SESSION_COOKIE, audit } from '../../lib/auth';
+import { rateLimit, clientIp } from '../../lib/rate';
+export const prerender = false;
+let error = '';
+const env0 = Astro.locals.runtime.env;
+const needSetup = await env0.DB.prepare('SELECT COUNT(*) n FROM users').first<{ n: number }>().then((r) => !r || r.n === 0).catch(() => true);
+if (Astro.request.method === 'POST') {
+  const env = Astro.locals.runtime.env, fd = await Astro.request.formData();
+  const email = String(fd.get('email') ?? '').trim().toLowerCase(), password = String(fd.get('password') ?? '');
+  const ip = clientIp(Astro.request);
+  if (!(await rateLimit(env.KV, `login:${ip}:${email}`, 5, 900))) error = 'Đăng nhập sai quá nhiều lần. Thử lại sau 15 phút.';
+  else {
+    const u = await first<any>(env.DB, "SELECT id,password_hash FROM users WHERE email=? AND status='active'", email);
+    const ok = u ? await verifyPassword(password, u.password_hash) : (await hashPassword(password), false);
+    if (!ok) { error = 'Email hoặc mật khẩu chưa đúng.'; await audit(env.DB, null, 'auth', 'login_failed', 'user', undefined, email, ip); }
+    else {
+      const s = await createSession(env.DB, u.id, ip);
+      Astro.cookies.set(SESSION_COOKIE, s.token, { httpOnly: true, secure: import.meta.env.PROD, sameSite: 'lax', path: '/', maxAge: s.maxAge });
+      await audit(env.DB, null, 'auth', 'login', 'user', u.id, undefined, ip);
+      return Astro.redirect('/admin');
+    }
+  }
+}
+---
+<html lang="vi"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="robots" content="noindex" />
+<title>Đăng nhập – GO47 Admin</title><link rel="icon" href="/favicon.png" />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;800&display=swap" /></head>
+<body class="min-h-screen bg-navy grid place-items-center p-4">
+  <form method="post" class="card w-full max-w-sm p-7 grid gap-4">
+    <img src="/logos/go47-logo-full.png" alt="GO47" class="h-12 w-auto justify-self-start" />
+    <h1 class="text-xl font-extrabold">Đăng nhập quản trị</h1>
+    <div><label class="label" for="email">Email</label><input class="input" id="email" name="email" type="email" required autocomplete="username" /></div>
+    <div><label class="label" for="password">Mật khẩu</label><input class="input" id="password" name="password" type="password" required autocomplete="current-password" /></div>
+    {error && <p role="alert" class="text-red-600 font-semibold">{error}</p>}
+    {needSetup && <p class="rounded-xl bg-amber-50 border border-amber-200 text-amber-900 px-3 py-2 text-sm">Hệ thống chưa có tài khoản. <a class="underline font-bold" href="/admin/setup">Cài đặt lần đầu</a></p>}
+    <button class="btn btn-brand">Đăng nhập</button>
+  </form>
+</body></html>

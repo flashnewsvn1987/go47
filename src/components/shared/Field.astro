@@ -1,0 +1,25 @@
+---
+interface Props { label: string; name: string; type?: string; required?: boolean; placeholder?: string; options?: { value: string; label: string }[];
+  textarea?: boolean; value?: string; hint?: string; autocomplete?: string; accept?: string; multiple?: boolean; upload?: boolean; class?: string; inputmode?: string; suggest?: 'pickup' | 'address' }
+const { label, name, type = 'text', required = false, placeholder, options, textarea, value, hint, autocomplete, accept, multiple, upload, inputmode, suggest } = Astro.props;
+const id = `f-${name}`;
+---
+<div class={Astro.props.class}>
+  <label class="label" for={id}>{label}{required && <span class="text-accent" aria-hidden="true"> *</span>}</label>
+  {options ? (
+    <select class="input" id={id} name={name} required={required}>
+      {options.map((o) => <option value={o.value} selected={o.value === value}>{o.label}</option>)}
+    </select>
+  ) : textarea ? (
+    <textarea class="input" id={id} name={name} required={required} placeholder={placeholder} maxlength="500">{value}</textarea>
+  ) : suggest ? (
+    <div class="relative">
+      <input class="input" id={id} name={name} type="text" required={required} placeholder={placeholder} value={value} autocomplete="off" data-suggest={suggest} />
+    </div>
+  ) : (
+    <input class="input" id={id} name={name} type={type} required={required} placeholder={placeholder} value={value} autocomplete={autocomplete}
+           accept={accept} multiple={multiple} data-upload={upload ? '' : undefined} inputmode={inputmode} />
+  )}
+  {hint && <p class="mt-1 text-xs text-slate-500">{hint}</p>}
+</div>
+<script>import '../../scripts/address-suggest';</script>

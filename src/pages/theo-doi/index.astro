@@ -1,0 +1,21 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import { first, safe } from '../../lib/db';
+export const prerender = false;
+
+// Mã đơn lấy từ địa chỉ (?code=). Số điện thoại KHÔNG nằm trên URL lâu: script lấy từ bộ nhớ trình duyệt hoặc hỏi khách, rồi xóa khỏi địa chỉ.
+const code = (Astro.url.searchParams.get('code') ?? '').trim().toUpperCase().slice(0, 20);
+const { DB: db, MAP_TILE_URL } = Astro.locals.runtime.env;
+const area = await safe(() => first<{ center_lat: number; center_lng: number }>(db, 'SELECT center_lat,center_lng FROM service_areas WHERE enabled=1 ORDER BY rowid LIMIT 1'), null);
+const center = area ? `${area.center_lat},${area.center_lng}` : '12.6667,108.05';
+const acc = Astro.locals.account;
+---
+<PublicLayout title="Theo dõi chuyến" description="Theo dõi chuyến đi GO47 trực tiếp trên bản đồ." noindex app>
+  <div id="trk" class="rd-app" data-center={center} data-tiles={MAP_TILE_URL ?? ''} data-code={code} data-phone={acc?.phoneVerified ? acc.phone ?? '' : ''}>
+    <div id="map" class="rd-map" role="application" aria-label="Bản đồ chuyến đi"></div>
+    <button id="tk-fit" type="button" class="rd-fab tk-fab" aria-label="Căn lại bản đồ"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    <section class="rd-sheet tk-sheet" aria-live="polite"><div id="tk-body"><p class="rd-sub">Đang tải trạng thái chuyến…</p></div></section>
+    <noscript><p class="rd-noscript">Cần bật JavaScript để theo dõi chuyến đi. Bạn có thể tra cứu bằng <a href="/tra-cuu">trang Tra cứu đơn</a>.</p></noscript>
+  </div>
+  <script>import '../../scripts/track-app';</script>
+</PublicLayout>

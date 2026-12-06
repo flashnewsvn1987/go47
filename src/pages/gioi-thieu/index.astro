@@ -1,0 +1,19 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import PageHero from '../../components/public/PageHero.astro';
+import { getDB, first, safe } from '../../lib/db';
+import { renderContent } from '../../lib/blocks';
+export const prerender = false;
+const page = await safe(() => first<any>(getDB(Astro.locals), "SELECT title,content,content_format,seo_description FROM pages WHERE slug='gioi-thieu' AND status='published'"), null);
+---
+<PublicLayout title="Giới thiệu" description={page?.seo_description ?? 'Giới thiệu GO47 – nền tảng di chuyển và vận chuyển tại Đắk Lắk.'}>
+  <PageHero title={page?.title ?? 'Giới thiệu GO47'} text={page ? undefined : 'Kết nối mọi hành trình.'} />
+  <div class="container-go py-10 max-w-3xl prose-go">
+    {page ? <Fragment set:html={renderContent(page.content_format, page.content)} /> : (
+      <>
+        <p>GO47 là nền tảng di chuyển và vận chuyển bắt đầu từ Tân Tiến, Đắk Lắk. Chúng tôi kết nối khách hàng với tài xế và đối tác vận tải: đặt xe, giao hàng, vận chuyển hàng hóa và xe hợp đồng.</p>
+        <p>Nội dung trang này có thể chỉnh trong Admin → Website → Trang (slug: gioi-thieu).</p>
+      </>
+    )}
+  </div>
+</PublicLayout>

@@ -1,0 +1,19 @@
+---
+interface Props { title: string; data: { label: string; value: number }[]; money?: boolean }
+const { title, data, money = false } = Astro.props;
+const max = Math.max(1, ...data.map((d) => d.value));
+const W = 560, H = 140, bw = data.length ? Math.max(4, Math.min(34, (W - 8) / data.length - 4)) : 10;
+const fmt = (n: number) => new Intl.NumberFormat('vi-VN').format(n) + (money ? ' đ' : '');
+---
+<figure class="card p-4">
+  <figcaption class="font-bold mb-2">{title}</figcaption>
+  {data.length === 0 || data.every((d) => d.value === 0) ? <p class="text-sm text-slate-500 py-8 text-center">Chưa có dữ liệu trong khoảng này.</p> : (
+    <svg viewBox={`0 0 ${W} ${H + 22}`} role="img" aria-label={title} class="w-full h-auto">
+      {data.map((d, i) => {
+        const h = Math.round((d.value / max) * H), x = 4 + i * ((W - 8) / data.length);
+        return <g><title>{`${d.label}: ${fmt(d.value)}`}</title><rect x={x} y={H - h} width={bw} height={Math.max(h, d.value ? 2 : 0)} rx="3" fill="var(--c-brand)" />
+          {(data.length <= 12 || i % Math.ceil(data.length / 10) === 0) && <text x={x + bw / 2} y={H + 16} font-size="10" text-anchor="middle" fill="#64748b">{d.label}</text>}</g>;
+      })}
+    </svg>
+  )}
+</figure>

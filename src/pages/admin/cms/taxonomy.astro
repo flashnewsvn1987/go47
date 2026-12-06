@@ -1,0 +1,59 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../lib/db';
+import { need, body, log } from '../../../lib/admin';
+import { slugify } from '../../../lib/sanitize';
+export const prerender = false;
+const d = need(Astro, 'cms.taxonomy.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request); const id = Number(o.id);
+  const t = o.kind === 'tag' ? 'tags' : 'categories';
+  try {
+    if (o.action === 'add' && o.name) {
+      const slug = slugify(o.slug || o.name);
+      if (t === 'tags') await run(db, 'INSERT INTO tags (slug,name) VALUES (?,?)', slug, o.name.slice(0, 40));
+      else await run(db, 'INSERT INTO categories (slug,name,description) VALUES (?,?,?)', slug, o.name.slice(0, 60), o.description?.slice(0, 200) || null);
+      await log(Astro, 'cms', `${o.kind}.create`, o.kind, slug);
+    } else if (id && o.action === 'save' && o.name) {
+      if (t === 'tags') await run(db, 'UPDATE tags SET name=?,slug=? WHERE id=?', o.name.slice(0, 40), slugify(o.slug || o.name), id);
+      else await run(db, 'UPDATE categories SET name=?,slug=?,description=? WHERE id=?', o.name.slice(0, 60), slugify(o.slug || o.name), o.description?.slice(0, 200) || null, id);
+      await log(Astro, 'cms', `${o.kind}.update`, o.kind, id);
+    } else if (id && o.action === 'delete') {
+      await run(db, `DELETE FROM ${t} WHERE id=?`, id);   // bài viết giữ nguyên (category_id -> NULL, post_tags xóa theo)
+      await log(Astro, 'cms', `${o.kind}.delete`, o.kind, id);
+    }
+    return Astro.redirect('/admin/cms/taxonomy?ok=1');
+  } catch (e) { return Astro.redirect('/admin/cms/taxonomy?err=' + (String((e as Error).message).includes('UNIQUE') ? 'dup' : 'fail')); }
+}
+const [cats, tags] = await Promise.all([
+  all<any>(db, 'SELECT c.*,(SELECT COUNT(*) FROM posts p WHERE p.category_id=c.id) n FROM categories c ORDER BY c.name'),
+  all<any>(db, 'SELECT t.*,(SELECT COUNT(*) FROM post_tags pt WHERE pt.tag_id=t.id) n FROM tags t ORDER BY t.name'),
+]);
+const err = Astro.url.searchParams.get('err');
+const KINDS: ('category' | 'tag')[] = ['category', 'tag'];
+---
+<AdminLayout title="Chuyên mục và thẻ" mode="cms" crumbs={['Website', 'Chuyên mục và thẻ']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật.' : undefined}>
+  {err && <p role="alert" class="mb-4 rounded-xl bg-red-50 border border-red-200 text-red-800 px-4 py-3 font-semibold">{err === 'dup' ? 'Tên hoặc slug đã tồn tại.' : 'Không thực hiện được thao tác.'}</p>}
+  <div class="grid gap-6 lg:grid-cols-2">
+    {KINDS.map((kind) => {
+      const rows = kind === 'category' ? cats : tags;
+      return (
+        <section class="card p-5"><h2 class="font-bold text-lg mb-3">{kind === 'category' ? 'Chuyên mục' : 'Thẻ'} ({rows.length})</h2>
+          <div class="grid gap-2">
+            {rows.map((r) => (
+              <form method="post" class="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
+                <input type="hidden" name="kind" value={kind} /><input type="hidden" name="id" value={r.id} />
+                <input class="input !min-h-9" name="name" value={r.name} required aria-label="Tên" /><input class="input !min-h-9" name="slug" value={r.slug} aria-label="Slug" />
+                <span class="whitespace-nowrap text-sm"><span class="text-slate-500 mr-1">{r.n} bài</span><button name="action" value="save" class="btn btn-outline sm">Lưu</button> <button name="action" value="delete" class="btn sm text-red-600" formnovalidate onclick="return confirm('Xóa? Các bài viết vẫn được giữ lại.')">Xóa</button></span>
+              </form>
+            ))}
+            {rows.length === 0 && <p class="text-slate-500 text-sm">Chưa có {kind === 'category' ? 'chuyên mục' : 'thẻ'}.</p>}
+          </div>
+          <form method="post" class="mt-4 grid grid-cols-[1fr_auto] gap-2 items-end border-t pt-4"><input type="hidden" name="kind" value={kind} /><input type="hidden" name="action" value="add" />
+            <div><label class="label" for={`n-${kind}`}>Thêm mới</label><input class="input" id={`n-${kind}`} name="name" required maxlength="60" /></div><button class="btn btn-brand">Thêm</button></form>
+        </section>
+      );
+    })}
+  </div>
+</AdminLayout>

@@ -1,0 +1,16 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import PageHero from '../../components/public/PageHero.astro';
+import { getDB, first } from '../../lib/db';
+import { renderContent, blocksToText } from '../../lib/blocks';
+export const prerender = false;
+const page = await first<any>(getDB(Astro.locals), "SELECT * FROM pages WHERE slug=? AND status='published'", Astro.params.slug).catch(() => null);
+if (!page) return new Response('Không tìm thấy trang', { status: 404 });
+const html = renderContent(page.content_format, page.content);
+const wide = page.template === 'wide' || page.template === 'landing';
+const desc = page.seo_description || (page.content_format === 'blocks' ? blocksToText(page.content, 160) : undefined);
+---
+<PublicLayout title={page.seo_title || page.title} description={desc} noindex={!!page.noindex}>
+  {page.template !== 'landing' && <PageHero title={page.title} />}
+  <div class={`container-go py-10 prose-go ${wide ? '' : 'max-w-3xl'}`}>{page.template === 'landing' && <h1 class="sr-only">{page.title}</h1>}<Fragment set:html={html} /></div>
+</PublicLayout>

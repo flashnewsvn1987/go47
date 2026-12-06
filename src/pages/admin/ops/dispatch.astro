@@ -1,0 +1,67 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, run, safe } from '../../../lib/db';
+import { can } from '../../../lib/auth';
+import { need, body, log, fmtDate, DISPATCH_LABEL, OFFER_LABEL } from '../../../lib/admin';
+import { dispatchEnabled, dispatchTickThrottled, MAX_ETA_MIN, MAX_OFFERS, MISS_LIMIT, OFFER_TTL_S, SEARCH_WINDOW_S } from '../../../lib/dispatch';
+import { sweepStale } from '../../../lib/driver';
+export const prerender = false;
+const d = need(Astro, 'ops.dispatch.view'); if (d) return d;
+const env = Astro.locals.runtime.env, db = env.DB, manage = can(Astro.locals.user, 'ops.dispatch.manage');
+if (Astro.request.method === 'POST') {
+  const m = need(Astro, 'ops.dispatch.manage'); if (m) return m;
+  const { o } = await body(Astro.request);
+  if (o.action === 'auto') {
+    const v = o.value === '1' ? '1' : '0';
+    await run(db, `INSERT INTO settings (key,value) VALUES ('dispatch.auto',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')`, v);
+    await log(Astro, 'ops', 'dispatch.auto', 'setting', 'dispatch.auto', v);
+  }
+  return Astro.redirect('/admin/ops/dispatch?ok=1');
+}
+await sweepStale(db).catch(() => 0);
+await dispatchTickThrottled(db, env).catch(() => null);
+const on = await dispatchEnabled(db);
+const searching = await safe(() => all<any>(db, `SELECT b.id,b.code,b.pickup_address,b.vehicle_category,b.dispatch_status,COALESCE(b.dispatch_started_at,b.created_at) started,
+    (SELECT COUNT(*) FROM booking_offers o WHERE o.booking_id=b.id AND o.status='pending') pending,
+    (SELECT COUNT(*) FROM booking_offers o WHERE o.booking_id=b.id) offers
+  FROM bookings b WHERE b.dispatch_status IN ('searching','exhausted') AND b.status IN ('new','confirmed') AND b.driver_id IS NULL ORDER BY b.id DESC LIMIT 50`), []);
+const drivers = await safe(() => all<any>(db, `SELECT d.id,d.name,d.phone,d.vehicle_category,d.rating,
+    CAST((julianday('now')-julianday(l.updated_at))*86400 AS INTEGER) age,
+    (SELECT b.code FROM bookings b WHERE b.driver_id=d.id AND b.status IN ('assigned','in_progress') LIMIT 1) trip,
+    (SELECT COUNT(*) FROM booking_offers o WHERE o.driver_id=d.id AND o.status='pending') pending
+  FROM drivers d LEFT JOIN driver_locations l ON l.driver_id=d.id WHERE d.online=1 AND d.status='verified' ORDER BY d.name`), []);
+const recent = await safe(() => all<any>(db, `SELECT o.offered_at,o.status,o.eta_min,o.rank,b.code,d.name FROM booking_offers o JOIN bookings b ON b.id=o.booking_id JOIN drivers d ON d.id=o.driver_id ORDER BY o.id DESC LIMIT 30`), []);
+const free = drivers.filter((x) => !x.trip && !x.pending && x.age != null && x.age <= 90).length;
+const elapsed = (s: string) => Math.max(0, Math.round((Date.now() - Date.parse(s.replace(' ', 'T') + 'Z')) / 1000));
+---
+<AdminLayout title="Điều phối tự động" mode="ops" crumbs={['Vận hành', 'Điều phối tự động']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật.' : undefined}>
+  <section class="card p-5 mb-5">
+    <div class="flex flex-wrap items-center gap-4">
+      <div><p class="font-bold text-lg">Tự động tìm tài xế: <span class={on ? 'text-green-700' : 'text-red-600'}>{on ? 'ĐANG BẬT' : 'ĐANG TẮT'}</span></p>
+        <p class="text-sm text-slate-600 mt-1">Đơn Đặt xe có tọa độ và không hẹn giờ sẽ được chào lần lượt cho tài xế gần nhất ({OFFER_TTL_S} giây/người, tối đa {MAX_OFFERS} lời chào hoặc {SEARCH_WINDOW_S / 60} phút, ETA ≤ {MAX_ETA_MIN} phút). Tắt thì mọi đơn do nhân viên gán tay như trước.</p></div>
+      {manage && <form method="post" class="ml-auto" data-confirm={on ? 'Tắt tự động tìm tài xế? Đơn mới sẽ chờ nhân viên gán tay.' : undefined}><input type="hidden" name="action" value="auto" /><button name="value" value={on ? '0' : '1'} class={`btn ${on ? 'btn-outline' : 'btn-accent'}`}>{on ? 'Tắt tự động' : 'Bật tự động'}</button></form>}
+    </div>
+    <p class="text-sm mt-3"><b>{drivers.length}</b> tài xế online · <b>{free}</b> sẵn sàng nhận chuyến · tài xế bỏ lỡ liên tiếp {MISS_LIMIT} lời chào sẽ tự offline.</p>
+  </section>
+
+  <h2 class="font-bold mb-2">Đơn đang tìm / cần xử lý</h2>
+  <div class="card overflow-x-auto mb-6"><table class="tbl"><thead><tr><th>Đơn</th><th>Điểm đón</th><th>Loại xe</th><th>Trạng thái</th><th>Đã chào</th><th>Thời gian</th><th></th></tr></thead><tbody>
+    {searching.map((b) => (<tr><td class="font-semibold">{b.code}</td><td>{b.pickup_address}</td><td>{b.vehicle_category}</td>
+      <td><span class={`badge ${b.dispatch_status === 'exhausted' ? 'b-cancelled' : ''}`}>{DISPATCH_LABEL[b.dispatch_status]}</span></td><td>{b.offers}{b.pending ? ' (đang chờ 1)' : ''}</td><td>{elapsed(b.started)} giây</td>
+      <td><a class="btn btn-outline sm" href={`/admin/ops/bookings?q=${b.code}`}>Mở đơn</a></td></tr>))}
+    {searching.length === 0 && <tr><td colspan="7" class="text-center py-8 text-slate-500">Không có đơn nào đang tìm tài xế.</td></tr>}
+  </tbody></table></div>
+
+  <h2 class="font-bold mb-2">Tài xế đang online</h2>
+  <div class="card overflow-x-auto mb-6"><table class="tbl"><thead><tr><th>Tài xế</th><th>Loại xe</th><th>Đánh giá</th><th>GPS</th><th>Tình trạng</th></tr></thead><tbody>
+    {drivers.map((x) => (<tr><td class="font-semibold">{x.name}<br /><span class="font-normal text-slate-500">{x.phone}</span></td><td>{x.vehicle_category ?? '—'}</td><td>{x.rating ?? '—'}</td>
+      <td>{x.age == null ? 'Không có (bật tay)' : `${x.age} giây trước`}{x.age != null && x.age > 90 ? ' ⚠' : ''}</td><td>{x.trip ? `Đang chạy ${x.trip}` : x.pending ? 'Đang được chào chuyến' : 'Sẵn sàng'}</td></tr>))}
+    {drivers.length === 0 && <tr><td colspan="5" class="text-center py-8 text-slate-500">Chưa có tài xế nào online.</td></tr>}
+  </tbody></table></div>
+
+  <h2 class="font-bold mb-2">Lời chào gần đây</h2>
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Giờ</th><th>Đơn</th><th>Tài xế</th><th>Thứ tự</th><th>ETA</th><th>Kết quả</th></tr></thead><tbody>
+    {recent.map((x) => (<tr><td>{fmtDate(x.offered_at)}</td><td>{x.code}</td><td>{x.name}</td><td>#{x.rank}</td><td>{x.eta_min ? `${x.eta_min} phút` : '—'}</td><td>{OFFER_LABEL[x.status] ?? x.status}</td></tr>))}
+    {recent.length === 0 && <tr><td colspan="6" class="text-center py-8 text-slate-500">Chưa có lời chào nào.</td></tr>}
+  </tbody></table></div>
+</AdminLayout>

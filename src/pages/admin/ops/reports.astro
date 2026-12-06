@@ -1,0 +1,32 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { vnd } from '../../../lib/db';
+import { need } from '../../../lib/admin';
+import { parseRange, RANGES } from '../../../lib/range';
+import { REPORTS, runReport, isReportKey } from '../../../lib/reports';
+export const prerender = false;
+const d = need(Astro, 'ops.reports.view'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+const rk = Astro.url.searchParams.get('report') ?? 'revenue_daily';
+const key = isReportKey(rk) ? rk : 'revenue_daily';
+const range = parseRange(Astro.url.searchParams);
+const res = await runReport(db, key, range.f, range.t).catch(() => ({ header: [] as string[], rows: [] as any[][], money: [] as number[] }));
+const qs = new URLSearchParams({ report: key, range: range.key, ...(range.key === 'custom' ? { from: Astro.url.searchParams.get('from') ?? '', to: Astro.url.searchParams.get('to') ?? '' } : {}) }).toString();
+const cell = (v: unknown, i: number) => v == null || v === '' ? '—' : res.money.includes(i) && typeof v === 'number' ? vnd(v) : String(v);
+---
+<AdminLayout title="Báo cáo" mode="ops" crumbs={['Vận hành', 'Báo cáo']}>
+  <form class="card p-4 grid gap-3 sm:grid-cols-[1fr_auto_auto_auto_auto] items-end mb-4">
+    <div><label class="label" for="report">Loại báo cáo</label><select class="input !min-h-10" id="report" name="report">{Object.entries(REPORTS).map(([k, l]) => <option value={k} selected={k === key}>{l}</option>)}</select></div>
+    <div><label class="label" for="range">Khoảng thời gian</label><select class="input !min-h-10" id="range" name="range">{[...RANGES, ['custom', 'Tùy chọn']].map(([k, l]) => <option value={k} selected={k === range.key}>{l}</option>)}</select></div>
+    <div><label class="label" for="from">Từ</label><input class="input !min-h-10" id="from" type="date" name="from" value={Astro.url.searchParams.get('from') ?? ''} /></div>
+    <div><label class="label" for="to">Đến</label><input class="input !min-h-10" id="to" type="date" name="to" value={Astro.url.searchParams.get('to') ?? ''} /></div>
+    <button class="btn btn-brand sm">Xem</button>
+  </form>
+  <div class="flex items-center gap-3 mb-3"><h2 class="font-bold text-lg">{REPORTS[key]}</h2><span class="text-sm text-slate-500">{res.rows.length} dòng</span>
+    <a class="btn btn-outline sm ml-auto" href={`/admin/ops/export?${qs}`} download>Xuất CSV (Excel)</a></div>
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr>{res.header.map((h) => <th>{h}</th>)}</tr></thead><tbody>
+    {res.rows.slice(0, 500).map((r) => <tr>{r.map((v, i) => <td class={res.money.includes(i) || typeof v === 'number' ? 'text-right tabular-nums' : ''}>{cell(v, i)}</td>)}</tr>)}
+    {res.rows.length === 0 && <tr><td colspan={Math.max(1, res.header.length)} class="text-center py-10 text-slate-500">Không có dữ liệu trong khoảng này.</td></tr>}
+  </tbody></table></div>
+  {res.rows.length > 500 && <p class="text-sm text-slate-500 mt-2">Chỉ hiển thị 500 dòng đầu. File CSV chứa đầy đủ (tối đa 5.000 dòng).</p>}
+</AdminLayout>

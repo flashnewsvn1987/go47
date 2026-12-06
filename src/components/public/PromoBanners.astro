@@ -1,0 +1,28 @@
+---
+import type { Banner } from '../../lib/banners';
+interface Props { banners: Banner[] }
+const { banners } = Astro.props;
+---
+{banners.length > 0 && (
+  <section class="container-go py-8" aria-label="Khuyến mãi">
+    <div class={`grid gap-4 ${banners.length > 1 ? 'md:grid-cols-2' : ''}`}>
+      {banners.map((b) => {
+        const inner = (
+          <>
+            {(b.image_desktop || b.image_mobile) && (
+              <picture>
+                {b.image_mobile && b.image_desktop && <source media="(max-width: 767px)" srcset={b.image_mobile} />}
+                <img src={b.image_desktop || b.image_mobile!} alt={b.alt || b.title} loading="lazy" decoding="async" class="w-full h-auto object-cover" />
+              </picture>
+            )}
+            {!(b.image_desktop || b.image_mobile) && <div class="bg-navy text-white p-8"><p class="text-xl font-extrabold">{b.title}</p>{b.subtitle && <p class="mt-1 text-white/80">{b.subtitle}</p>}</div>}
+            {b.cta_label && b.cta_href && <span class="btn btn-accent m-4">{b.cta_label}</span>}
+          </>
+        );
+        return b.cta_href
+          ? <a href={b.cta_href} class="card overflow-hidden block hover:shadow-lg transition-shadow">{inner}</a>
+          : <div class="card overflow-hidden">{inner}</div>;
+      })}
+    </div>
+  </section>
+)}

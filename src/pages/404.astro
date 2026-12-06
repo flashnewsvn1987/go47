@@ -1,0 +1,12 @@
+---
+import PublicLayout from '../layouts/PublicLayout.astro';
+export const prerender = false;
+Astro.response.status = 404;
+---
+<PublicLayout title="Không tìm thấy trang" noindex>
+  <div class="container-go py-24 text-center">
+    <h1 class="text-4xl font-extrabold">Không tìm thấy trang</h1>
+    <p class="mt-3 text-slate-600">Liên kết có thể đã đổi hoặc không còn tồn tại.</p>
+    <a href="/" class="btn btn-brand mt-6">Về trang chủ</a>
+  </div>
+</PublicLayout>
