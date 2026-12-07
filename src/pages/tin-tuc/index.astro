@@ -1,0 +1,43 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import PageHero from '../../components/public/PageHero.astro';
+import { getDB, all, first, safe } from '../../lib/db';
+import { POST_LIVE } from '../../lib/cms';
+import { getBanners } from '../../lib/banners';
+import PromoBanners from '../../components/public/PromoBanners.astro';
+export const prerender = false;
+const db = getDB(Astro.locals);
+const cat = (Astro.url.searchParams.get('cat') ?? '').slice(0, 80), tag = (Astro.url.searchParams.get('tag') ?? '').slice(0, 80);
+const page = Math.max(1, Number(Astro.url.searchParams.get('page')) || 1), per = 12;
+const where = [POST_LIVE.replace(/\b(status|publish_at)\b/g, 'p.$1')], args: unknown[] = [];
+if (cat) { where.push('c.slug=?'); args.push(cat); }
+if (tag) { where.push('EXISTS (SELECT 1 FROM post_tags pt JOIN tags t ON t.id=pt.tag_id WHERE pt.post_id=p.id AND t.slug=?)'); args.push(tag); }
+const [posts, cats, newsBanners] = await Promise.all([
+  safe(() => all<any>(db, `SELECT p.slug,p.title,p.excerpt,p.featured_image,COALESCE(p.publish_at,p.created_at) AS at FROM posts p LEFT JOIN categories c ON c.id=p.category_id
+    WHERE ${where.join(' AND ')} ORDER BY at DESC LIMIT ? OFFSET ?`, ...args, per + 1, (page - 1) * per), []),
+  safe(() => all<any>(db, `SELECT c.slug,c.name FROM categories c WHERE EXISTS (SELECT 1 FROM posts p WHERE p.category_id=c.id AND ${POST_LIVE.replace(/\b(status|publish_at)\b/g, 'p.$1')}) ORDER BY c.name`), []),
+  getBanners(db, 'news-top', 2),
+]);
+const more = posts.length > per, list = posts.slice(0, per);
+const q = (o: Record<string, string | number>) => '?' + new URLSearchParams({ ...(cat ? { cat } : {}), ...(tag ? { tag } : {}), ...o } as any).toString();
+---
+<PublicLayout title="Tin tức" description="Tin tức và thông báo mới nhất từ GO47." noindex={!!(tag || page > 1)}>
+  <PageHero title="Tin tức" />
+  <PromoBanners banners={newsBanners} />
+  <div class="container-go py-10">
+    {cats.length > 0 && <nav class="flex flex-wrap gap-2 mb-6" aria-label="Chuyên mục"><a href="/tin-tuc" class={`chip ${!cat ? 'chip-info' : ''}`}>Tất cả</a>{cats.map((c) => <a href={`/tin-tuc?cat=${c.slug}`} class={`chip ${cat === c.slug ? 'chip-info' : ''}`}>{c.name}</a>)}</nav>}
+    {list.length === 0 ? <p class="text-slate-600">Chưa có bài viết nào trong mục này.</p> : (
+      <div class="grid gap-4 md:grid-cols-3">
+        {list.map((p) => (
+          <a href={`/tin-tuc/${p.slug}`} class="card overflow-hidden group">
+            {p.featured_image && <img src={p.featured_image} alt="" loading="lazy" decoding="async" class="aspect-[16/9] w-full object-cover" />}
+            <div class="p-5"><h2 class="font-bold text-lg group-hover:text-brand">{p.title}</h2>
+              <p class="text-xs text-slate-500 mt-1">{new Date(p.at.replace(' ', 'T') + 'Z').toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</p>
+              {p.excerpt && <p class="mt-2 text-sm text-slate-600 line-clamp-3">{p.excerpt}</p>}</div>
+          </a>
+        ))}
+      </div>
+    )}
+    <div class="mt-8 flex gap-2">{page > 1 && <a class="btn btn-outline sm" rel="prev" href={q({ page: page - 1 })}>Trang trước</a>}{more && <a class="btn btn-outline sm" rel="next" href={q({ page: page + 1 })}>Trang sau</a>}</div>
+  </div>
+</PublicLayout>

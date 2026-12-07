@@ -1,0 +1,122 @@
+---
+import AdminLayout from '../../../../layouts/AdminLayout.astro';
+import BlockEditor from '../../../../components/admin/BlockEditor.astro';
+import { all, first, run } from '../../../../lib/db';
+import { need, body, log, fmtDate } from '../../../../lib/admin';
+import { cleanHtml, slugify } from '../../../../lib/sanitize';
+import { normalizeBlocks, blocksToText } from '../../../../lib/blocks';
+import { vnLocalToUtc, utcToVnLocal, syncTags, isHttpsOrMedia } from '../../../../lib/cms';
+export const prerender = false;
+const d = need(Astro, 'cms.posts.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB, user = Astro.locals.user!;
+const id = Number(Astro.url.searchParams.get('id')) || 0;
+const revId = Number(Astro.url.searchParams.get('rev')) || 0;
+let error = '';
+let draft: Record<string, string> | null = null;   // giữ dữ liệu người dùng vừa nhập khi lỗi
+
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request);
+  const title = o.title?.slice(0, 200), slug = slugify(o.slug || o.title || '');
+  const status = ['draft', 'published', 'scheduled'].includes(o.status) ? o.status : 'draft';
+  const publishAt = status === 'scheduled' ? vnLocalToUtc(o.publish_at) : null;
+  const format = o.content_format === 'blocks' ? 'blocks' : 'html';
+  if (!title) error = 'Vui lòng nhập tiêu đề.';
+  else if (status === 'scheduled' && !publishAt) error = 'Chọn thời điểm đăng hợp lệ cho bài hẹn giờ.';
+  else {
+    const blocks = format === 'blocks' ? normalizeBlocks(o.blocks) : [];
+    const content = format === 'blocks' ? JSON.stringify(blocks) : cleanHtml(o.content ?? '');
+    const excerpt = (o.excerpt || (format === 'blocks' ? blocksToText(blocks, 200) : '')).slice(0, 300) || null;
+    const img = isHttpsOrMedia(o.featured_image) ? o.featured_image : null;
+    const cat = Number(o.category_id) || null;
+    try {
+      let postId = id;
+      if (id) {
+        const old = await first<any>(db, 'SELECT title,content,content_format FROM posts WHERE id=?', id);
+        const stmts = [];
+        if (old && (old.title !== title || old.content !== content))
+          stmts.push(db.prepare('INSERT INTO post_revisions (post_id,title,content,content_format,author_id,note) VALUES (?,?,?,?,?,?)').bind(id, old.title, old.content, old.content_format, user.id, o.rev_note?.slice(0, 120) || null));
+        stmts.push(db.prepare(`DELETE FROM post_revisions WHERE post_id=? AND id NOT IN (SELECT id FROM post_revisions WHERE post_id=? ORDER BY id DESC LIMIT 30)`).bind(id, id));
+        stmts.push(db.prepare(`UPDATE posts SET title=?,slug=?,excerpt=?,content=?,content_format=?,featured_image=?,category_id=?,status=?,publish_at=?,seo_title=?,seo_description=?,noindex=?,updated_at=datetime('now') WHERE id=?`)
+          .bind(title, slug, excerpt, content, format, img, cat, status, publishAt, o.seo_title || null, o.seo_description || null, o.noindex ? 1 : 0, id));
+        await db.batch(stmts);
+        await log(Astro, 'cms', 'post.update', 'post', id);
+      } else {
+        const r = await run(db, `INSERT INTO posts (title,slug,excerpt,content,content_format,featured_image,category_id,author_id,status,publish_at,seo_title,seo_description,noindex) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          title, slug, excerpt, content, format, img, cat, user.id, status, publishAt, o.seo_title || null, o.seo_description || null, o.noindex ? 1 : 0);
+        postId = Number(r.meta.last_row_id);
+        await log(Astro, 'cms', 'post.create', 'post', postId);
+      }
+      await syncTags(db, postId, o.tags ?? '');
+      return Astro.redirect(o.after === 'stay' ? `/admin/cms/posts/edit?id=${postId}&saved=1` : '/admin/cms/posts?ok=1');
+    } catch (e) {
+      error = String((e as Error).message).includes('UNIQUE') ? 'Đường dẫn (slug) đã tồn tại, hãy đổi slug.' : 'Không lưu được bài viết. Vui lòng thử lại.';
+      draft = o;
+    }
+  }
+  draft = draft ?? o;
+}
+
+const post = id ? await first<any>(db, 'SELECT * FROM posts WHERE id=?', id) : null;
+if (id && !post) return Astro.redirect('/admin/cms/posts');
+let v: any = post ?? { content_format: 'blocks', status: 'draft' };
+let fromRev: any = null;
+if (id && revId) {
+  fromRev = await first<any>(db, 'SELECT * FROM post_revisions WHERE id=? AND post_id=?', revId, id);
+  if (fromRev) v = { ...v, title: fromRev.title, content: fromRev.content, content_format: fromRev.content_format };
+}
+if (draft) v = { ...v, ...draft, content: draft.content ?? v.content, content_format: draft.content_format ?? v.content_format };
+const format: 'blocks' | 'html' = v.content_format === 'blocks' ? 'blocks' : 'html';
+const blocksJson = format === 'blocks' ? JSON.stringify(normalizeBlocks(draft?.blocks ?? v.content ?? '[]')) : '[]';
+const [cats, imgs, revs, tagRows] = await Promise.all([
+  all<any>(db, 'SELECT id,name FROM categories ORDER BY name'),
+  all<any>(db, "SELECT key,filename FROM media WHERE mime LIKE 'image/%' ORDER BY id DESC LIMIT 80"),
+  id ? all<any>(db, `SELECT r.id,r.created_at,r.note,u.name author FROM post_revisions r LEFT JOIN users u ON u.id=r.author_id WHERE r.post_id=? ORDER BY r.id DESC LIMIT 30`, id) : Promise.resolve([]),
+  id ? all<any>(db, 'SELECT t.name FROM post_tags pt JOIN tags t ON t.id=pt.tag_id WHERE pt.post_id=? ORDER BY t.name', id) : Promise.resolve([]),
+]);
+const tagsValue = draft?.tags ?? tagRows.map((t) => t.name).join(', ');
+const local = draft?.publish_at ?? utcToVnLocal(v.publish_at);
+---
+<AdminLayout title={id ? 'Sửa bài viết' : 'Bài viết mới'} mode="cms" crumbs={['Website', 'Bài viết', id ? 'Sửa' : 'Mới']} notice={Astro.url.searchParams.get('saved') ? 'Đã lưu bài viết.' : fromRev ? `Đang xem bản lưu ${fmtDate(fromRev.created_at)}. Bấm “Lưu bài viết” để khôi phục.` : undefined}>
+  <form method="post" class="grid gap-4 lg:grid-cols-[1fr_340px]">
+    <input type="hidden" name="content_format" value={format} />
+    <div class="card p-5 grid gap-4 content-start min-w-0">
+      {error && <p role="alert" class="text-red-600 font-semibold">{error}</p>}
+      <div><label class="label" for="title">Tiêu đề</label><input class="input !text-lg !font-bold" id="title" name="title" required maxlength="200" value={v.title ?? ''} /></div>
+      <div><label class="label" for="slug">Đường dẫn (slug)</label><input class="input" id="slug" name="slug" value={v.slug ?? ''} placeholder="tự tạo từ tiêu đề" /></div>
+      <div><label class="label" for="excerpt">Tóm tắt (để trống sẽ tự lấy từ nội dung)</label><textarea class="input" id="excerpt" name="excerpt" maxlength="300">{v.excerpt ?? ''}</textarea></div>
+      {format === 'blocks'
+        ? <BlockEditor value={blocksJson} media={imgs} />
+        : <div>
+            <label class="label" for="content">Nội dung (HTML – bài cũ)</label>
+            <textarea class="input !min-h-[360px] font-mono text-sm" id="content" name="content">{v.content ?? ''}</textarea>
+            {id && <p class="text-sm text-slate-600 mt-2">Muốn dùng trình soạn khối? <button class="text-brand font-semibold underline" formaction={`/admin/cms/posts/convert?id=${id}`} formnovalidate>Chuyển sang khối</button> (nội dung cũ được giữ trong một khối HTML, có lưu bản dự phòng).</p>}
+          </div>}
+    </div>
+    <aside class="grid gap-4 content-start">
+      <div class="card p-5 grid gap-3">
+        <div><label class="label" for="status">Trạng thái</label><select class="input" id="status" name="status">
+          {[['draft', 'Nháp'], ['published', 'Đăng ngay'], ['scheduled', 'Hẹn giờ']].map(([k, l]) => <option value={k} selected={k === (v.status ?? 'draft')}>{l}</option>)}</select></div>
+        <div><label class="label" for="publish_at">Giờ đăng (nếu hẹn giờ, giờ Việt Nam)</label><input class="input" id="publish_at" name="publish_at" type="datetime-local" value={local} /></div>
+        <div><label class="label" for="category_id">Chuyên mục</label><select class="input" id="category_id" name="category_id"><option value="">—</option>{cats.map((c) => <option value={c.id} selected={c.id === v.category_id}>{c.name}</option>)}</select></div>
+        <div><label class="label" for="tags">Thẻ (cách nhau bằng dấu phẩy)</label><input class="input" id="tags" name="tags" value={tagsValue} placeholder="taxi, giao hàng" /></div>
+        <div><label class="label" for="featured_image">Ảnh đại diện</label><input class="input" id="featured_image" name="featured_image" value={v.featured_image ?? ''} list="media-list" placeholder="/media/site/…" />
+          <datalist id="media-list">{imgs.map((m) => <option value={`/media/${m.key}`}>{m.filename}</option>)}</datalist></div>
+        {id && <div><label class="label" for="rev_note">Ghi chú bản lưu (tùy chọn)</label><input class="input" id="rev_note" name="rev_note" maxlength="120" /></div>}
+        <button class="btn btn-brand" name="after" value="stay">Lưu và tiếp tục sửa</button>
+        <button class="btn btn-outline" name="after" value="list">Lưu và quay lại danh sách</button>
+        {id && post?.status === 'published' && <a class="btn btn-outline" href={`/tin-tuc/${post.slug}`} target="_blank" rel="noopener">Xem bài trên website</a>}
+        {id && <a class="btn btn-outline" href={`/admin/cms/preview?type=post&id=${id}`} target="_blank" rel="noopener">Xem trước bản đã lưu</a>}
+      </div>
+      <div class="card p-5 grid gap-3"><h2 class="font-bold">SEO</h2>
+        <div><label class="label" for="seo_title">Tiêu đề SEO (≤ 70 ký tự)</label><input class="input" id="seo_title" name="seo_title" maxlength="70" value={v.seo_title ?? ''} /></div>
+        <div><label class="label" for="seo_description">Mô tả SEO (≤ 160 ký tự)</label><textarea class="input" id="seo_description" name="seo_description" maxlength="160">{v.seo_description ?? ''}</textarea></div>
+        <label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" name="noindex" value="1" checked={!!v.noindex} class="w-5 h-5" /> Không cho công cụ tìm kiếm lập chỉ mục</label>
+      </div>
+      {revs.length > 0 && (
+        <div class="card p-5"><h2 class="font-bold mb-2">Lịch sử chỉnh sửa</h2>
+          <ul class="grid gap-1 text-sm max-h-64 overflow-y-auto">{revs.map((r) => <li><a class="text-brand hover:underline" href={`/admin/cms/posts/edit?id=${id}&rev=${r.id}`}>{fmtDate(r.created_at)}</a> · {r.author ?? '—'}{r.note ? ` · ${r.note}` : ''}</li>)}</ul>
+          <p class="text-xs text-slate-500 mt-2">Bấm vào một bản để nạp vào form, sau đó lưu để khôi phục. Giữ tối đa 30 bản.</p></div>
+      )}
+    </aside>
+  </form>
+</AdminLayout>

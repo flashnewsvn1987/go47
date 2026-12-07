@@ -1,0 +1,33 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import PageHero from '../../components/public/PageHero.astro';
+import FormShell from '../../components/shared/FormShell.astro';
+import Field from '../../components/shared/Field.astro';
+import { getDB } from '../../lib/db';
+import { vehicleOptions } from '../../lib/booking';
+export const prerender = false;
+const v = await vehicleOptions(getDB(Astro.locals), 'cargo').catch(() => []);
+---
+<PublicLayout title="Vận chuyển hàng hóa" description="Yêu cầu báo giá vận chuyển hàng hóa bằng xe bán tải, xe tải cùng GO47.">
+  <PageHero title="Vận chuyển hàng hóa" text="Cho GO47 biết loại hàng, kích thước và lộ trình. Chúng tôi sẽ báo giá theo yêu cầu." />
+  <div class="container-go py-10 max-w-3xl">
+    <FormShell api="/api/cargo" submit="Yêu cầu báo giá">
+      <Field label="Loại xe" name="vehicle" required options={v.map((x) => ({ value: x.vehicle_category, label: x.label }))} />
+      <Field label="Điểm lấy hàng" name="pickup" required suggest="pickup" placeholder="Gõ tên đường, kho, chợ…" />
+      <Field label="Điểm giao hàng" name="dropoff" required suggest="address" placeholder="Gõ tên đường, kho, chợ…" />
+      <Field label="Mô tả hàng hóa" name="cargoDesc" required />
+      <div class="grid gap-4 grid-cols-2 sm:grid-cols-4">
+        <Field label="Dài (cm)" name="lengthCm" type="number" inputmode="numeric" />
+        <Field label="Rộng (cm)" name="widthCm" type="number" inputmode="numeric" />
+        <Field label="Cao (cm)" name="heightCm" type="number" inputmode="numeric" />
+        <Field label="Nặng (kg)" name="weightKg" type="number" inputmode="decimal" />
+      </div>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <Field label="Họ tên" name="name" required autocomplete="name" />
+        <Field label="Số điện thoại" name="phone" type="tel" required inputmode="tel" />
+      </div>
+      <Field label="Thời gian cần vận chuyển" name="pickupTime" type="datetime-local" />
+      <Field label="Ghi chú" name="note" textarea />
+    </FormShell>
+  </div>
+</PublicLayout>

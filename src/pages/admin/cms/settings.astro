@@ -1,0 +1,28 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { run } from '../../../lib/db';
+import { need, body, log } from '../../../lib/admin';
+import { getSite } from '../../../lib/site';
+export const prerender = false;
+const d = need(Astro, 'cms.settings.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request);
+  const v = { name: o.name?.slice(0, 60) || 'GO47', slogan: o.slogan?.slice(0, 100) ?? '', phone: o.phone?.slice(0, 30) ?? '', zalo: o.zalo?.slice(0, 30) ?? '',
+    email: o.email?.slice(0, 120) ?? '', address: o.address?.slice(0, 200) ?? '', footerText: o.footerText?.slice(0, 300) ?? '' };
+  await run(db, "INSERT INTO settings (key,value) VALUES ('site',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')", JSON.stringify(v));
+  await log(Astro, 'cms', 'settings.update', 'settings', 'site');
+  return Astro.redirect('/admin/cms/settings?ok=1');
+}
+const s = await getSite(db);
+const f = (label: string, name: keyof typeof s, area = false) => ({ label, name, area });
+const fields = [f('Tên thương hiệu', 'name'), f('Khẩu hiệu', 'slogan'), f('Điện thoại', 'phone'), f('Zalo', 'zalo'), f('Email', 'email'), f('Địa chỉ', 'address'), f('Nội dung chân trang', 'footerText', true)];
+---
+<AdminLayout title="Cấu hình website" mode="cms" crumbs={['Website', 'Cấu hình']} notice={Astro.url.searchParams.get('ok') ? 'Đã lưu cấu hình.' : undefined}>
+  <form method="post" class="card p-5 grid gap-4 max-w-2xl">
+    {fields.map((x) => <div><label class="label" for={x.name}>{x.label}</label>
+      {x.area ? <textarea class="input" id={x.name} name={x.name}>{s[x.name]}</textarea> : <input class="input" id={x.name} name={x.name} value={s[x.name]} />}</div>)}
+    <p class="text-sm text-slate-500">Trường để trống sẽ không hiển thị trên website.</p>
+    <button class="btn btn-brand justify-self-start">Lưu cấu hình</button>
+  </form>
+</AdminLayout>

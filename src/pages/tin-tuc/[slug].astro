@@ -1,0 +1,38 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import { getDB, first, all, safe } from '../../lib/db';
+import { POST_LIVE } from '../../lib/cms';
+import { renderContent, blocksToText } from '../../lib/blocks';
+import { getSite } from '../../lib/site';
+export const prerender = false;
+const { slug } = Astro.params;
+const db = getDB(Astro.locals);
+const post = await first<any>(db, `SELECT p.*,c.name AS cat_name,c.slug AS cat_slug,u.name AS author_name FROM posts p
+  LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN users u ON u.id=p.author_id WHERE p.slug=? AND ${POST_LIVE.replace(/\b(status|publish_at)\b/g, 'p.$1')}`, slug).catch(() => null);
+if (!post) return new Response('Không tìm thấy bài viết', { status: 404 });
+const [tags, related, site] = await Promise.all([
+  safe(() => all<any>(db, 'SELECT t.slug,t.name FROM post_tags pt JOIN tags t ON t.id=pt.tag_id WHERE pt.post_id=? ORDER BY t.name', post.id), []),
+  safe(() => all<any>(db, `SELECT slug,title,featured_image FROM posts WHERE id<>? AND ${POST_LIVE} AND (category_id IS ? OR category_id=?) ORDER BY COALESCE(publish_at,created_at) DESC LIMIT 3`, post.id, post.category_id, post.category_id), []),
+  getSite(db),
+]);
+const html = renderContent(post.content_format, post.content);
+const desc = post.seo_description || post.excerpt || (post.content_format === 'blocks' ? blocksToText(post.content, 160) : undefined);
+const published = (post.publish_at ?? post.created_at).replace(' ', 'T') + 'Z';
+const ld = { '@context': 'https://schema.org', '@type': 'Article', headline: post.title, datePublished: published, dateModified: post.updated_at.replace(' ', 'T') + 'Z',
+  mainEntityOfPage: new URL(Astro.url.pathname, Astro.url.origin).href, author: { '@type': 'Organization', name: site.name }, publisher: { '@type': 'Organization', name: site.name },
+  ...(desc ? { description: desc } : {}), ...(post.featured_image ? { image: new URL(post.featured_image, Astro.url.origin).href } : {}) };
+---
+<PublicLayout title={post.seo_title || post.title} description={desc} image={post.featured_image || undefined} type="article" jsonLd={ld} noindex={!!post.noindex}>
+  <article class="container-go py-10 max-w-3xl">
+    {post.cat_name && <p class="text-sm font-bold text-brand uppercase tracking-wide">{post.cat_name}</p>}
+    <h1 class="text-3xl md:text-5xl font-extrabold leading-tight mt-1">{post.title}</h1>
+    <p class="text-sm text-slate-500 mt-3"><time datetime={published}>{new Date(published).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'long' })}</time></p>
+    {post.featured_image && <img src={post.featured_image} alt="" class="mt-6 rounded-2xl w-full" fetchpriority="high" />}
+    <div class="mt-8 prose-go"><Fragment set:html={html} /></div>
+    {tags.length > 0 && <p class="mt-8 flex flex-wrap gap-2">{tags.map((t) => <a class="chip chip-info" href={`/tin-tuc?tag=${t.slug}`}>#{t.name}</a>)}</p>}
+  </article>
+  {related.length > 0 && (
+    <section class="container-go pb-12 max-w-3xl" aria-labelledby="rel"><h2 id="rel" class="text-xl font-extrabold mb-3">Bài viết liên quan</h2>
+      <div class="grid gap-3 sm:grid-cols-3">{related.map((r) => <a href={`/tin-tuc/${r.slug}`} class="card p-4 font-semibold hover:border-brand">{r.title}</a>)}</div></section>
+  )}
+</PublicLayout>

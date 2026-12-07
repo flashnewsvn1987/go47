@@ -1,0 +1,23 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { first, safe } from '../../../lib/db';
+export const prerender = false;
+const db = Astro.locals.runtime.env.DB;
+const n = async (sql: string) => safe(async () => (await first<{ n: number }>(db, sql))?.n ?? 0, 0);
+const [posts, drafts, pages, media] = await Promise.all([
+  n("SELECT COUNT(*) n FROM posts WHERE status='published'"), n("SELECT COUNT(*) n FROM posts WHERE status<>'published'"),
+  n("SELECT COUNT(*) n FROM pages WHERE status='published'"), n('SELECT COUNT(*) n FROM media'),
+]);
+const cards = [['Bài viết đã đăng', posts, '/admin/cms/posts'], ['Bài nháp / hẹn giờ', drafts, '/admin/cms/posts'], ['Trang đã đăng', pages, '/admin/cms/pages'], ['Tệp media', media, '/admin/cms/media']];
+---
+<AdminLayout title="Quản trị website" mode="cms" crumbs={['Website']}>
+  <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    {cards.map((c) => <a href={c[2] as string} class="card p-5 hover:border-brand"><p class="text-3xl font-extrabold">{c[1]}</p><p class="text-slate-600 mt-1">{c[0]}</p></a>)}
+  </div>
+  <div class="mt-6 flex flex-wrap gap-3">
+    <a class="btn btn-brand" href="/admin/cms/posts/edit">Viết bài mới</a>
+    <a class="btn btn-outline" href="/admin/cms/homepage">Sửa trang chủ</a>
+    <a class="btn btn-outline" href="/admin/cms/theme">Tùy chỉnh giao diện</a>
+    <a class="btn btn-outline" href="/" target="_blank" rel="noopener">Xem website</a>
+  </div>
+</AdminLayout>

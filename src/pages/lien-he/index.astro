@@ -1,0 +1,18 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import PageHero from '../../components/public/PageHero.astro';
+import { getDB } from '../../lib/db';
+import { getSite } from '../../lib/site';
+export const prerender = false;
+const site = await getSite(getDB(Astro.locals));
+---
+<PublicLayout title="Liên hệ" description={`Liên hệ ${site.name} – ${site.address}.`}>
+  <PageHero title="Liên hệ GO47" text="Chúng tôi luôn sẵn sàng hỗ trợ đặt xe, giao hàng và hợp tác." />
+  <div class="container-go py-10 grid gap-4 sm:grid-cols-2 max-w-3xl">
+    {site.address && <div class="card p-6"><h2 class="font-bold">Địa chỉ</h2><p class="mt-1">{site.address}</p></div>}
+    {site.phone && <div class="card p-6"><h2 class="font-bold">Điện thoại</h2><a class="text-brand font-semibold" href={`tel:${site.phone.replace(/\s/g, '')}`}>{site.phone}</a></div>}
+    {site.zalo && <div class="card p-6"><h2 class="font-bold">Zalo</h2><p>{site.zalo}</p></div>}
+    {site.email && <div class="card p-6"><h2 class="font-bold">Email</h2><a class="text-brand font-semibold" href={`mailto:${site.email}`}>{site.email}</a></div>}
+    {!site.phone && !site.email && <p class="sm:col-span-2 text-slate-600">Thông tin liên hệ sẽ hiển thị sau khi cập nhật trong Admin → Website → Cấu hình.</p>}
+  </div>
+</PublicLayout>

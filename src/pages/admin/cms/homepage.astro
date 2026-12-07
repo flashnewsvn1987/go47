@@ -1,0 +1,76 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { run } from '../../../lib/db';
+import { need, body, log } from '../../../lib/admin';
+import { getHomeSections, HOME_DEFAULTS } from '../../../lib/homepage';
+export const prerender = false;
+const d = need(Astro, 'cms.homepage.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+
+type F = { n: string; l: string; t?: 'area' | 'lines'; cols?: string[] };
+const NAMES: Record<string, string> = { hero: 'Banner đầu trang', booking: 'Ô đặt xe nhanh', services: 'Dịch vụ', about: 'Giới thiệu', how: 'Cách hoạt động', driver: 'Tuyển tài xế', partner: 'Đối tác', testimonials: 'Khách hàng nói gì', news: 'Tin tức', faq: 'Câu hỏi thường gặp', contact: 'Liên hệ' };
+const SPEC: Record<string, F[]> = {
+  hero: [{ n: 'title', l: 'Tiêu đề' }, { n: 'text', l: 'Mô tả', t: 'area' }, { n: 'image', l: 'Ảnh nền (đường dẫn /media/…)' }, { n: 'ctaLabel', l: 'Nút chính – chữ' }, { n: 'ctaHref', l: 'Nút chính – liên kết' }, { n: 'cta2Label', l: 'Nút phụ – chữ' }, { n: 'cta2Href', l: 'Nút phụ – liên kết' }],
+  booking: [{ n: 'title', l: 'Chữ trên nút' }],
+  services: [{ n: 'title', l: 'Tiêu đề' }, { n: 'text', l: 'Mô tả', t: 'area' }],
+  about: [{ n: 'title', l: 'Tiêu đề' }, { n: 'text', l: 'Nội dung', t: 'area' }, { n: 'points', l: 'Điểm nổi bật (mỗi dòng một ý)', t: 'lines', cols: [] }],
+  how: [{ n: 'title', l: 'Tiêu đề' }, { n: 'steps', l: 'Các bước (Tiêu đề | Mô tả)', t: 'lines', cols: ['t', 'd'] }],
+  driver: [{ n: 'title', l: 'Tiêu đề' }, { n: 'text', l: 'Nội dung', t: 'area' }, { n: 'ctaLabel', l: 'Chữ nút' }, { n: 'ctaHref', l: 'Liên kết nút' }],
+  partner: [{ n: 'title', l: 'Tiêu đề' }, { n: 'text', l: 'Nội dung', t: 'area' }, { n: 'ctaLabel', l: 'Chữ nút' }, { n: 'ctaHref', l: 'Liên kết nút' }],
+  testimonials: [{ n: 'title', l: 'Tiêu đề' }, { n: 'items', l: 'Nhận xét thật (Tên | Vai trò | Nội dung). Để trống thì ẩn mục này.', t: 'lines', cols: ['name', 'role', 'quote'] }],
+  news: [{ n: 'title', l: 'Tiêu đề' }],
+  faq: [{ n: 'title', l: 'Tiêu đề' }, { n: 'items', l: 'Câu hỏi (Câu hỏi | Trả lời)', t: 'lines', cols: ['q', 'a'] }],
+  contact: [{ n: 'title', l: 'Tiêu đề' }],
+};
+const toLines = (v: any, cols: string[]) => (Array.isArray(v) ? v.map((x) => (cols.length ? cols.map((c) => x[c] ?? '').join(' | ') : String(x))).join('\n') : '');
+const fromLines = (s: string, cols: string[]) => s.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+  if (!cols.length) return l.slice(0, 120);
+  const p = l.split('|').map((x) => x.trim()); const o: Record<string, string> = {};
+  cols.forEach((c, i) => (o[c] = (i === cols.length - 1 ? p.slice(i).join(' | ') : p[i] ?? '').slice(0, 600))); return o;
+});
+const safeLink = (s: string) => (/^(\/[\w\-./#?=&]*|https:\/\/[^\s"'<>]+)?$/.test(s) ? s : '');
+
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request);
+  const key = o.key;
+  if (HOME_DEFAULTS[key]) {
+    const content: Record<string, any> = {};
+    for (const f of SPEC[key]) {
+      const raw = o[f.n] ?? '';
+      content[f.n] = f.t === 'lines' ? fromLines(raw, f.cols ?? []) : /Href$|^image$/.test(f.n) ? safeLink(raw) : raw.slice(0, 600);
+    }
+    const json = JSON.stringify(content), enabled = o.enabled ? 1 : 0, sort = Number(o.sort) || 0;
+    await run(db, `INSERT INTO homepage_sections (key,enabled,sort_order,content,draft_content) VALUES (?,?,?,'{}',?)
+      ON CONFLICT(key) DO UPDATE SET enabled=excluded.enabled,sort_order=excluded.sort_order,draft_content=excluded.draft_content`, key, enabled, sort, json);
+    if (o.action === 'publish') await run(db, "UPDATE homepage_sections SET content=draft_content,draft_content=NULL WHERE key=?", key);
+    if (o.action === 'discard') await run(db, 'UPDATE homepage_sections SET draft_content=NULL WHERE key=?', key);
+    await log(Astro, 'cms', `homepage.${o.action}`, 'homepage_section', key);
+  }
+  return Astro.redirect(`/admin/cms/homepage?ok=${o.action}#${key}`);
+}
+const sections = await getHomeSections(db, true);
+const ok = Astro.url.searchParams.get('ok');
+---
+<AdminLayout title="Trang chủ" mode="cms" crumbs={['Website', 'Trang chủ']} notice={ok ? (ok === 'publish' ? 'Đã xuất bản lên website.' : 'Đã lưu bản nháp. Bấm “Xem bản nháp” để kiểm tra.') : undefined}>
+  <div class="flex flex-wrap gap-3 mb-4"><a class="btn btn-outline sm" href="/?preview=1" target="_blank" rel="noopener">Xem bản nháp</a><a class="btn btn-outline sm" href="/" target="_blank" rel="noopener">Xem bản đang chạy</a></div>
+  <div class="grid gap-4 max-w-4xl">
+    {sections.map((s) => (
+      <details id={s.key} class="card p-5" open={ok != null && Astro.url.hash === `#${s.key}`}>
+        <summary class="cursor-pointer font-bold text-lg flex items-center gap-3">{NAMES[s.key]}
+          <span class={`badge ${s.enabled ? 'b-published' : 'b-cancelled'}`}>{s.enabled ? 'Đang hiện' : 'Đang ẩn'}</span>{s.hasDraft && <span class="badge b-pending">Có bản nháp</span>}</summary>
+        <form method="post" class="grid gap-3 mt-4"><input type="hidden" name="key" value={s.key} />
+          <div class="flex gap-4 items-center"><label class="flex items-center gap-2 font-semibold"><input type="checkbox" name="enabled" value="1" checked={s.enabled} class="w-5 h-5" /> Hiển thị mục này</label>
+            <label class="flex items-center gap-2 font-semibold">Thứ tự <input class="input !w-20 !min-h-9" type="number" name="sort" value={s.sort} /></label></div>
+          {SPEC[s.key].map((f) => (
+            <div><label class="label" for={`${s.key}-${f.n}`}>{f.l}</label>
+              {f.t === 'lines' ? <textarea class="input" id={`${s.key}-${f.n}`} name={f.n} rows="5">{toLines(s.content[f.n], f.cols ?? [])}</textarea>
+                : f.t === 'area' ? <textarea class="input" id={`${s.key}-${f.n}`} name={f.n}>{s.content[f.n] ?? ''}</textarea>
+                : <input class="input" id={`${s.key}-${f.n}`} name={f.n} value={s.content[f.n] ?? ''} />}</div>
+          ))}
+          <div class="flex flex-wrap gap-2"><button name="action" value="draft" class="btn btn-outline sm">Lưu nháp</button><button name="action" value="publish" class="btn btn-brand sm">Xuất bản</button>
+            {s.hasDraft && <button name="action" value="discard" class="btn sm text-red-600" formnovalidate>Hủy bản nháp</button>}</div>
+        </form>
+      </details>
+    ))}
+  </div>
+</AdminLayout>

@@ -1,0 +1,79 @@
+---
+import AccountShell from '../../components/portal/AccountShell.astro';
+import Icon from '../../components/portal/Icon.astro';
+import { getCustomerPortal } from '../../lib/portal';
+import { all, safe, vnd } from '../../lib/db';
+import { recentBookings } from '../../lib/account';
+import { getSite } from '../../lib/site';
+import { SERVICE_LABEL, STATUS_LABEL, fmtDate } from '../../lib/admin';
+export const prerender = false;
+const me = Astro.locals.account;
+if (!me) return Astro.redirect('/dang-nhap?next=/tai-khoan');
+const db = Astro.locals.runtime.env.DB;
+const [portal, site] = await Promise.all([getCustomerPortal(db), getSite(db)]);
+const h = portal.home;
+const [trips, places, app] = await Promise.all([
+  h.showRecent && me.phoneVerified ? safe(() => recentBookings(db, me.id, 3), []) : Promise.resolve([]),
+  h.showPlaces ? safe(() => all<any>(db, 'SELECT id,label,address FROM saved_places WHERE account_id=? ORDER BY id LIMIT 4', me.id), []) : Promise.resolve([]),
+  safe(() => db.prepare('SELECT status FROM partner_applications WHERE account_id=?').bind(me.id).first<{ status: string }>(), null),
+]);
+const first = me.name.trim().split(/\s+/).pop();
+---
+<AccountShell title="Tài khoản" active="home">
+  <section class="rounded-3xl bg-navy text-white p-6 md:p-8 relative overflow-hidden">
+    <div class="slash-a w-14 h-56 -right-3 -top-10 opacity-90"></div><div class="slash-b w-7 h-56 right-12 -top-14"></div>
+    <p class="relative text-white/70">{h.greeting}, <strong class="text-white">{first}</strong></p>
+    <h1 class="relative mt-1 text-2xl md:text-3xl font-extrabold">{h.tagline}</h1>
+  </section>
+
+  {h.quickActions.filter((a) => a.enabled).length > 0 && (
+    <section class="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-3" aria-label="Dịch vụ">
+      {h.quickActions.filter((a) => a.enabled).map((a) => <a href={a.href} class="tile"><span class="ico"><Icon name={a.icon} size={26} /></span>{a.label}</a>)}
+    </section>
+  )}
+
+  {h.promo.enabled && h.promo.title && (
+    <a href={h.promo.href || '#'} class="mt-5 flex items-center gap-4 rounded-2xl p-5 text-white bg-accent">
+      <span class="grid place-items-center w-12 h-12 rounded-xl bg-white/20 shrink-0"><Icon name="gift" size={26} /></span>
+      <span class="min-w-0"><strong class="block text-lg">{h.promo.title}</strong><span class="text-white/90 text-sm">{h.promo.text}</span></span>
+      {h.promo.href && <span class="ml-auto font-bold whitespace-nowrap hidden sm:block">{h.promo.cta} →</span>}
+    </a>
+  )}
+
+  {!me.phoneVerified && (
+    <div class="mt-5 card p-5 border-amber-300 bg-amber-50">
+      <p class="font-bold">Thêm số điện thoại để xem lịch sử đơn</p>
+      <p class="text-sm text-slate-700 mt-1">Đơn đặt bằng số điện thoại sẽ hiển thị tại đây sau khi bạn xác minh số.</p>
+      <a href="/tai-khoan/ho-so#sdt" class="btn btn-brand mt-3 !min-h-10">Xác minh số điện thoại</a>
+    </div>
+  )}
+
+  {h.showRecent && me.phoneVerified && (
+    <section class="mt-6">
+      <div class="flex items-center justify-between mb-2"><h2 class="font-extrabold text-lg">Chuyến gần đây</h2><a href="/tai-khoan/chuyen-di" class="text-brand font-semibold text-sm">Xem tất cả</a></div>
+      <div class="grid gap-2">
+        {trips.map((t: any) => (
+          <a href={`/tra-cuu?code=${t.code}&phone=${me.phone}`} class="card p-4 flex gap-3 items-start hover:shadow-md">
+            <div class="min-w-0 flex-1"><p class="font-bold">{SERVICE_LABEL[t.service_code]} · <span class="text-slate-500 font-semibold">{t.code}</span></p>
+              <p class="text-sm text-slate-600 truncate">{t.pickup_address} → {t.dropoff_address}</p><p class="text-xs text-slate-400 mt-1">{fmtDate(t.created_at)}</p></div>
+            <div class="text-right shrink-0"><span class={`chip ${t.status === 'completed' ? 'chip-ok' : t.status === 'cancelled' ? 'chip-bad' : 'chip-info'}`}>{STATUS_LABEL[t.status]}</span>{t.fare != null && <p class="mt-1 text-sm font-bold">{vnd(t.fare)}</p>}</div>
+          </a>
+        ))}
+        {trips.length === 0 && <div class="card p-6 text-center text-slate-500">Bạn chưa có chuyến nào. <a href="/dat-xe" class="text-brand font-bold">Đặt chuyến đầu tiên</a></div>}
+      </div>
+    </section>
+  )}
+
+  {h.showPlaces && places.length > 0 && (
+    <section class="mt-6"><h2 class="font-extrabold text-lg mb-2">Địa chỉ đã lưu</h2>
+      <div class="grid gap-2 sm:grid-cols-2">{places.map((p: any) => <div class="card p-4 flex gap-3 items-start"><span class="text-brand mt-0.5"><Icon name="pin" size={20} /></span><div><p class="font-bold">{p.label}</p><p class="text-sm text-slate-600">{p.address}</p></div></div>)}</div></section>
+  )}
+
+  <section class="mt-6 card p-5 flex items-center gap-4">
+    <span class="grid place-items-center w-12 h-12 rounded-xl bg-cyan/20 text-brand shrink-0"><Icon name="truck" size={26} /></span>
+    <div class="min-w-0 flex-1"><p class="font-bold">{app ? 'Hồ sơ đối tác của bạn' : 'Bạn có xe hoặc bằng lái?'}</p><p class="text-sm text-slate-600">{app ? 'Xem trạng thái xét duyệt và giấy tờ.' : 'Trở thành đối tác GO47 để nhận thêm đơn.'}</p></div>
+    <a href={app ? '/doi-tac/ho-so' : '/doi-tac'} class="btn btn-outline !min-h-10">{app ? 'Xem hồ sơ' : 'Tìm hiểu'}</a>
+  </section>
+
+  <p class="mt-6 text-sm text-slate-500 text-center">{portal.support.text} {site.phone && <a class="text-brand font-semibold" href={`tel:${site.phone.replace(/\s/g, '')}`}>{site.phone}</a>}</p>
+</AccountShell>

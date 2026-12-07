@@ -1,0 +1,26 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import PageHero from '../../components/public/PageHero.astro';
+import FormShell from '../../components/shared/FormShell.astro';
+import Field from '../../components/shared/Field.astro';
+import { getDB } from '../../lib/db';
+import { vehicleOptions } from '../../lib/booking';
+export const prerender = false;
+const v = await vehicleOptions(getDB(Astro.locals), 'rental').catch(() => []);
+---
+<PublicLayout title="Xe hợp đồng" description="Thuê xe theo ngày, theo chuyến hoặc theo tháng cùng GO47.">
+  <PageHero title="Xe hợp đồng" text="Thuê xe theo ngày, theo chuyến hoặc theo tháng. Gửi nhu cầu để nhận báo giá." />
+  <div class="container-go py-10 max-w-3xl">
+    <FormShell api="/api/rental" submit="Gửi nhu cầu thuê xe">
+      <Field label="Loại xe" name="vehicle" required options={v.map((x) => ({ value: x.vehicle_category, label: x.label }))} />
+      <Field label="Điểm xuất phát" name="pickup" required suggest="pickup" placeholder="Gõ tên đường, địa điểm…" />
+      <Field label="Điểm đến / lộ trình" name="dropoff" required suggest="address" placeholder="Gõ điểm đến chính (có thể ghi thêm lộ trình)" />
+      <Field label="Nhu cầu thuê" name="need" required placeholder="Ví dụ: 2 ngày, 5 người, đi Nha Trang" />
+      <div class="grid gap-4 sm:grid-cols-2">
+        <Field label="Họ tên" name="name" required />
+        <Field label="Số điện thoại" name="phone" type="tel" required inputmode="tel" />
+      </div>
+      <Field label="Thời gian bắt đầu" name="pickupTime" type="datetime-local" />
+    </FormShell>
+  </div>
+</PublicLayout>

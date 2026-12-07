@@ -1,0 +1,46 @@
+---
+import AdminLayout from '../../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../../lib/db';
+import { need, body, log, fmtDate } from '../../../../lib/admin';
+export const prerender = false;
+const d = need(Astro, 'cms.posts.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request); const id = Number(o.id);
+  if (id && o.action === 'delete') { await run(db, 'DELETE FROM posts WHERE id=?', id); await log(Astro, 'cms', 'post.delete', 'post', id); }
+  if (id && o.action === 'publish') { await run(db, "UPDATE posts SET status='published',publish_at=NULL,updated_at=datetime('now') WHERE id=?", id); await log(Astro, 'cms', 'post.publish', 'post', id); }
+  if (id && o.action === 'unpublish') { await run(db, "UPDATE posts SET status='draft',updated_at=datetime('now') WHERE id=?", id); await log(Astro, 'cms', 'post.unpublish', 'post', id); }
+  return Astro.redirect('/admin/cms/posts?ok=1');
+}
+const q = Astro.url.searchParams.get('q')?.trim() ?? '', st = Astro.url.searchParams.get('status') ?? '';
+const page = Math.max(1, Number(Astro.url.searchParams.get('page')) || 1), per = 20;
+const where = ['1=1'], args: unknown[] = [];
+if (q) { where.push('p.title LIKE ?'); args.push(`%${q}%`); }
+if (['draft', 'published', 'scheduled'].includes(st)) { where.push('p.status=?'); args.push(st); }
+const rows = await all<any>(db, `SELECT p.id,p.title,p.slug,p.status,p.publish_at,p.updated_at,u.name author FROM posts p LEFT JOIN users u ON u.id=p.author_id
+  WHERE ${where.join(' AND ')} ORDER BY p.updated_at DESC LIMIT ? OFFSET ?`, ...args, per + 1, (page - 1) * per);
+const more = rows.length > per; const list = rows.slice(0, per);
+const label: Record<string, string> = { draft: 'Nháp', published: 'Đã đăng', scheduled: 'Hẹn giờ' };
+---
+<AdminLayout title="Bài viết" mode="cms" crumbs={['Website', 'Bài viết']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật.' : undefined}>
+  <div class="flex flex-wrap gap-3 mb-4">
+    <form class="flex gap-2"><input class="input !min-h-10" name="q" value={q} placeholder="Tìm tiêu đề…" />
+      <select class="input !min-h-10" name="status"><option value="">Tất cả</option>{Object.entries(label).map(([k, v]) => <option value={k} selected={k === st}>{v}</option>)}</select>
+      <button class="btn btn-outline sm">Lọc</button></form>
+    <a class="btn btn-brand sm ml-auto" href="/admin/cms/posts/edit">Viết bài mới</a>
+  </div>
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Tiêu đề</th><th>Trạng thái</th><th>Tác giả</th><th>Cập nhật</th><th></th></tr></thead><tbody>
+    {list.map((p) => (
+      <tr><td><a class="font-semibold text-brand" href={`/admin/cms/posts/edit?id=${p.id}`}>{p.title}</a><br /><span class="text-xs text-slate-500">/tin-tuc/{p.slug}</span></td>
+        <td><span class={`badge b-${p.status}`}>{label[p.status]}</span>{p.publish_at && <div class="text-xs mt-1">{fmtDate(p.publish_at)}</div>}</td>
+        <td>{p.author ?? '—'}</td><td>{fmtDate(p.updated_at)}</td>
+        <td class="whitespace-nowrap"><form method="post" class="inline" data-confirm={p.status === 'published' ? undefined : undefined}>
+          <input type="hidden" name="id" value={p.id} />
+          {p.status === 'published' ? <button name="action" value="unpublish" class="btn btn-outline sm">Gỡ bài</button> : <button name="action" value="publish" class="btn btn-brand sm">Đăng</button>}
+        </form>
+        <form method="post" class="inline" data-confirm="Xóa bài viết này? Không thể hoàn tác."><input type="hidden" name="id" value={p.id} /><button name="action" value="delete" class="btn sm text-red-600">Xóa</button></form></td></tr>
+    ))}
+    {list.length === 0 && <tr><td colspan="5" class="text-center py-10 text-slate-500">Chưa có bài viết. Hãy viết bài đầu tiên.</td></tr>}
+  </tbody></table></div>
+  <div class="mt-4 flex gap-2">{page > 1 && <a class="btn btn-outline sm" href={`?page=${page - 1}&q=${q}&status=${st}`}>Trang trước</a>}{more && <a class="btn btn-outline sm" href={`?page=${page + 1}&q=${q}&status=${st}`}>Trang sau</a>}</div>
+</AdminLayout>

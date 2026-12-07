@@ -1,0 +1,51 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, first, run } from '../../../lib/db';
+import { can } from '../../../lib/auth';
+import { need, body, log, fmtDate } from '../../../lib/admin';
+import { sweepStale } from '../../../lib/driver';
+export const prerender = false;
+const d = need(Astro, 'ops.drivers.view'); if (d) return d;
+const db = Astro.locals.runtime.env.DB, manage = can(Astro.locals.user, 'ops.drivers.manage');
+if (Astro.request.method === 'POST') {
+  const m = need(Astro, 'ops.drivers.manage'); if (m) return m;
+  const { o } = await body(Astro.request), id = Number(o.id);
+  if (['verified', 'rejected', 'suspended', 'pending'].includes(o.status)) { await run(db, 'UPDATE drivers SET status=?,online=CASE WHEN ?<>\'verified\' THEN 0 ELSE online END WHERE id=?', o.status, o.status, id); await log(Astro, 'ops', 'driver.status', 'driver', id, o.status); }
+  if (o.online === '0' || o.online === '1') { await run(db, "UPDATE drivers SET online=? WHERE id=? AND status='verified'", Number(o.online), id); await log(Astro, 'ops', 'driver.online', 'driver', id, o.online); }
+  if (o.action === 'category') {
+    const cat = String(o.category ?? '').slice(0, 40);
+    const okCat = cat === '' || (await first(db, "SELECT 1 x FROM pricing_rules WHERE service_code='ride' AND vehicle_category=?", cat));
+    if (okCat) { try { await run(db, 'UPDATE drivers SET vehicle_category=? WHERE id=?', cat || null, id); await log(Astro, 'ops', 'driver.category', 'driver', id, cat || '-'); } catch { /* chưa chạy migration 0005 */ } }
+  }
+  if (o.action === 'notes') await run(db, 'UPDATE drivers SET notes=? WHERE id=?', (o.notes ?? '').slice(0, 500), id);
+  return Astro.redirect('/admin/ops/drivers?ok=1' + (o.statusFilter ? `&status=${o.statusFilter}` : ''));
+}
+const st = Astro.url.searchParams.get('status') ?? '', dq = (Astro.url.searchParams.get('q') ?? '').trim().slice(0, 60);
+const LIST = (extra: string) => `SELECT d.*${extra},(SELECT COUNT(*) FROM bookings b WHERE b.driver_id=d.id AND b.status='completed') trips FROM drivers d
+  WHERE (?1='' OR d.status=?1) AND (?2='' OR d.name LIKE '%'||?2||'%' OR d.phone LIKE '%'||?2||'%' OR d.license_no LIKE '%'||?2||'%') ORDER BY CASE d.status WHEN 'pending' THEN 0 ELSE 1 END,d.id DESC LIMIT 200`;
+// Có cột/bảng của migration 0005 thì hiện thêm loại xe + tuổi vị trí; chưa chạy migration thì trang vẫn hoạt động như cũ.
+await sweepStale(db).catch(() => 0);
+let v5 = true, rows: any[] = [], cats: { vehicle_category: string; label: string }[] = [];
+try {
+  rows = await all<any>(db, LIST(',(SELECT CAST((julianday(\'now\')-julianday(l.updated_at))*86400 AS INTEGER) FROM driver_locations l WHERE l.driver_id=d.id) loc_age'), st, dq);
+  cats = await all<any>(db, "SELECT vehicle_category,label FROM pricing_rules WHERE service_code='ride' ORDER BY sort_order,id");
+} catch { v5 = false; rows = await all<any>(db, LIST(''), st, dq); }
+const L: Record<string, string> = { pending: 'Chờ duyệt', verified: 'Đã xác minh', rejected: 'Từ chối', suspended: 'Tạm khóa' };
+---
+<AdminLayout title="Tài xế" mode="ops" crumbs={['Vận hành', 'Tài xế']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật.' : undefined}>
+  <div class="flex flex-wrap gap-2 mb-4"><a href="?" class={`btn sm ${st ? 'btn-outline' : 'btn-brand'}`}>Tất cả</a>{Object.entries(L).map(([k, l]) => <a href={`?status=${k}`} class={`btn sm ${st === k ? 'btn-brand' : 'btn-outline'}`}>{l}</a>)}</div>
+  <form class="flex gap-2 mb-4"><input class="input !min-h-10 max-w-72" name="q" value={dq} placeholder="Tìm tên, SĐT, số GPLX…" aria-label="Tìm tài xế" />{st && <input type="hidden" name="status" value={st} />}<button class="btn btn-outline sm">Tìm</button></form>
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Tài xế</th><th>Giấy phép</th><th>Khu vực</th>{v5 && <th>Loại xe</th>}<th>Trạng thái</th><th>Online</th><th>Chuyến</th><th>Đánh giá</th><th>Đăng ký</th><th></th></tr></thead><tbody>
+    {rows.map((r) => (
+      <tr><td class="font-semibold">{r.name}<br /><span class="font-normal text-slate-500">{r.phone}</span></td><td>{r.license_no ?? '—'} {r.license_class}</td><td>{r.area ?? '—'}</td>{v5 && (<td>{manage ? (<form method="post" class="flex gap-1"><input type="hidden" name="id" value={r.id} /><input type="hidden" name="action" value="category" /><input type="hidden" name="statusFilter" value={st} /><select name="category" class="input !min-h-9 !py-0" aria-label="Loại xe"><option value="">— chưa gán —</option>{cats.map((c) => <option value={c.vehicle_category} selected={c.vehicle_category === r.vehicle_category}>{c.label}</option>)}</select><button class="btn btn-outline sm">Lưu</button></form>) : (r.vehicle_category ?? '—')}</td>)}
+        <td><span class={`badge b-${r.status}`}>{L[r.status]}</span></td><td>{r.online ? 'Online' : '—'}{v5 && r.online && r.loc_age != null ? <span class="block text-xs text-slate-500">GPS {r.loc_age} giây trước</span> : null}</td><td>{r.trips}</td><td>{r.rating ?? '—'}</td><td>{fmtDate(r.created_at)}</td>
+        <td class="whitespace-nowrap">{manage && (
+          <form method="post" class="flex gap-1 flex-wrap"><input type="hidden" name="id" value={r.id} /><input type="hidden" name="statusFilter" value={st} />
+            {r.status !== 'verified' && <button name="status" value="verified" class="btn btn-brand sm">Duyệt</button>}
+            {r.status === 'pending' && <button name="status" value="rejected" class="btn sm text-red-600">Từ chối</button>}
+            {r.status === 'verified' && <><button name="online" value={r.online ? '0' : '1'} class="btn btn-outline sm">{r.online ? 'Offline' : 'Online'}</button><button name="status" value="suspended" class="btn sm text-red-600">Khóa</button></>}
+          </form>)}</td></tr>
+    ))}
+    {rows.length === 0 && <tr><td colspan={v5 ? 10 : 9} class="text-center py-10 text-slate-500">Chưa có tài xế. Hồ sơ từ trang Đăng ký tài xế sẽ hiện ở đây.</td></tr>}
+  </tbody></table></div>
+</AdminLayout>

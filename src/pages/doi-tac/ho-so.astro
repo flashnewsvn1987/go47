@@ -1,0 +1,82 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import Icon from '../../components/portal/Icon.astro';
+import { getPartnerPortal, docsFor, FIELD_BY_KEY, SERVICE_NAMES, type PType } from '../../lib/portal';
+import { getApplication, getDocs, parseJson } from '../../lib/application';
+import { getSite } from '../../lib/site';
+import { fmtDate } from '../../lib/admin';
+export const prerender = false;
+
+const me = Astro.locals.account;
+if (!me) return Astro.redirect('/dang-nhap?next=/doi-tac/ho-so');
+const db = Astro.locals.runtime.env.DB;
+const [portal, site, app] = await Promise.all([getPartnerPortal(db), getSite(db), getApplication(db, me.id)]);
+if (!app) return Astro.redirect('/doi-tac/dang-ky');
+const docs = await getDocs(db, app.id);
+const data = parseJson<Record<string, string>>(app.data, {});
+const services = parseJson<string[]>(app.services, []);
+const type = app.type as PType;
+const required = docsFor(portal, type, data.ownVehicle !== '0');
+const S: Record<string, { label: string; chip: string; msg: string }> = {
+  draft: { label: 'Chưa hoàn tất', chip: 'chip-warn', msg: 'Hồ sơ của bạn đang ở dạng nháp. Hoàn tất các bước còn lại và gửi để GO47 xét duyệt.' },
+  submitted: { label: 'Đang chờ xét duyệt', chip: 'chip-info', msg: `${portal.review.submittedMessage} Thời gian xử lý thường ${portal.review.sla}.` },
+  need_info: { label: 'Cần bổ sung', chip: 'chip-warn', msg: portal.review.needInfoMessage },
+  approved: { label: 'Đã duyệt', chip: 'chip-ok', msg: portal.review.approvedMessage },
+  rejected: { label: 'Chưa đạt yêu cầu', chip: 'chip-bad', msg: portal.review.rejectedMessage },
+};
+const st = S[app.status];
+const sent = app.status !== 'draft';
+const done = app.status === 'approved' || app.status === 'rejected';
+const docState = (code: string) => {
+  const mine = docs.filter((d) => d.doc_type === code);
+  if (mine.some((d) => d.status === 'accepted')) return ['Đã duyệt', 'chip-ok'];
+  if (mine.length && mine.every((d) => d.status === 'rejected')) return ['Cần tải lại', 'chip-bad'];
+  if (mine.length) return ['Đã tải lên', 'chip-info'];
+  return ['Chưa tải', 'chip-warn'];
+};
+const shown = ['fullName', 'companyName', 'contactPhone', 'area', 'plate', 'vehicleType', 'licenseClass', 'fleetSize'].filter((k) => data[k]);
+const canEdit = app.status === 'draft' || app.status === 'need_info';
+---
+<PublicLayout title="Hồ sơ đối tác" noindex>
+  <div class="bg-slate-50 py-6 md:py-10"><div class="container-go max-w-3xl grid gap-5">
+    <div><p class="text-slate-600">{portal.home.welcome}</p><h1 class="text-2xl md:text-3xl font-extrabold mt-1">Hồ sơ đối tác</h1></div>
+
+    <section class="card p-5 md:p-6">
+      <div class="flex flex-wrap items-center gap-3"><span class={`chip ${st.chip} !text-sm !px-3 !py-1`}>{st.label}</span>
+        <span class="text-sm text-slate-500">Cập nhật {fmtDate(app.reviewed_at ?? app.submitted_at ?? app.updated_at)}</span></div>
+      <p class="mt-3 leading-relaxed">{st.msg}</p>
+      {app.review_note && (app.status === 'need_info' || app.status === 'rejected') && <p class="mt-3 rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm whitespace-pre-line"><strong>Ghi chú từ GO47:</strong> {app.review_note}</p>}
+      <ol class="mt-5 grid grid-cols-3 gap-2 text-center text-xs font-bold" aria-label="Tiến trình">
+        {[['Gửi hồ sơ', sent], ['Xem xét', sent && app.status !== 'draft'], ['Kết quả', done]].map(([l, on], i) => (
+          <li><span class={`block h-1.5 rounded-full ${on ? 'bg-brand' : 'bg-slate-200'}`}></span><span class={`block mt-1.5 ${on ? 'text-brand' : 'text-slate-400'}`}>{i + 1}. {l}</span></li>
+        ))}
+      </ol>
+      {canEdit && <a href="/doi-tac/dang-ky" class="btn btn-accent mt-5">{app.status === 'draft' ? 'Tiếp tục hoàn tất hồ sơ' : 'Cập nhật và gửi lại'}</a>}
+    </section>
+
+    <section class="card p-5 md:p-6">
+      <h2 class="font-extrabold text-lg">Giấy tờ</h2>
+      <ul class="mt-3 grid gap-2">
+        {required.map((d) => { const [l, c] = docState(d.code); return (
+          <li class="flex items-start gap-3 rounded-xl bg-slate-50 px-3 py-2.5"><span class="text-brand mt-0.5"><Icon name="doc" size={18} /></span>
+            <div class="flex-1 min-w-0"><p class="font-semibold text-sm">{d.label}{!d.required && <span class="text-slate-400 font-normal"> (không bắt buộc)</span>}</p>
+              {docs.filter((x) => x.doc_type === d.code && x.note).map((x) => <p class="text-xs text-red-700 mt-0.5">{x.note}</p>)}
+              <p class="text-xs mt-0.5">{docs.filter((x) => x.doc_type === d.code).map((x) => <a href={`/api/partner/docs/${x.id}`} target="_blank" rel="noopener" class="text-brand underline mr-2">{x.filename ?? 'Xem tệp'}</a>)}</p></div>
+            <span class={`chip ${c}`}>{l}</span></li>
+        ); })}
+      </ul>
+    </section>
+
+    <section class="card p-5 md:p-6">
+      <h2 class="font-extrabold text-lg">Thông tin đã khai</h2>
+      <dl class="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+        <div><dt class="text-slate-500">Vai trò</dt><dd class="font-semibold">{portal.types.find((t) => t.code === type)?.label}</dd></div>
+        <div><dt class="text-slate-500">Dịch vụ</dt><dd class="font-semibold">{services.map((s) => SERVICE_NAMES[s]).filter(Boolean).join(', ') || '—'}</dd></div>
+        {shown.map((k) => <div><dt class="text-slate-500">{FIELD_BY_KEY[k].label}</dt><dd class="font-semibold">{data[k]}</dd></div>)}
+      </dl>
+    </section>
+
+    <p class="text-sm text-slate-500 text-center">{portal.home.support} {site.phone && <a class="text-brand font-semibold" href={`tel:${site.phone.replace(/\s/g, '')}`}>{site.phone}</a>}</p>
+    <p class="text-center"><a href="/tai-khoan" class="text-brand font-semibold">← Về tài khoản của tôi</a></p>
+  </div></div>
+</PublicLayout>

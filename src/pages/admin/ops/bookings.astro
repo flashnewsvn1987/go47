@@ -1,0 +1,105 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, first, run, vnd } from '../../../lib/db';
+import { can } from '../../../lib/auth';
+import { need, body, log, fmtDate, STATUS_LABEL, SERVICE_LABEL, DISPATCH_LABEL, OFFER_LABEL, EVENT_LABEL, ACTOR_LABEL } from '../../../lib/admin';
+import { assignManual, dispatchTickThrottled, startDispatch, stopDispatch } from '../../../lib/dispatch';
+import { staffTransition, STAFF_FLOW } from '../../../lib/trip';
+export const prerender = false;
+const d = need(Astro, 'ops.bookings.view'); if (d) return d;
+const db = Astro.locals.runtime.env.DB, canManage = can(Astro.locals.user, 'ops.bookings.manage');
+const FLOW = STAFF_FLOW;
+let error = '';
+if (Astro.request.method === 'POST') {
+  const m = need(Astro, 'ops.bookings.manage'); if (m) return m;
+  const { o } = await body(Astro.request); const id = Number(o.id);
+  const b = await first<any>(db, 'SELECT id,code,status,service_code FROM bookings WHERE id=?', id);
+  const staff = { id: Astro.locals.user!.id, name: Astro.locals.user!.name };
+  try {
+  if (!b) error = 'Không tìm thấy đơn.';
+  else if (o.action === 'status') {
+    const r = await staffTransition(db, id, o.status, staff, STATUS_LABEL[o.status] ?? o.status);
+    if (r.ok) await log(Astro, 'ops', 'booking.status', 'booking', id, o.status); else error = r.message;
+  } else if (o.action === 'assign' && Number(o.driver_id)) {
+    const r = await assignManual(db, id, Number(o.driver_id), staff);
+    if (r.ok) await log(Astro, 'ops', 'booking.assign', 'booking', id, String(o.driver_id)); else error = r.message;
+  } else if (o.action === 'dispatch') {
+    const r = await startDispatch(db, Astro.locals.runtime.env, b.code, { force: true, actor: 'staff', actorId: staff.id });
+    if (r.started) await log(Astro, 'ops', 'booking.dispatch', 'booking', id, 'start'); else error = ({ not_ride: 'Chỉ đơn Đặt xe mới tự tìm tài xế.', no_coords: 'Đơn cũ chưa có tọa độ nên không tự tìm được.', no_category: 'Đơn chưa có loại xe.', not_open: 'Đơn không còn ở trạng thái chờ tài xế.' } as Record<string, string>)[r.reason] ?? 'Chưa bắt đầu tìm được.';
+  } else if (o.action === 'stopdispatch') {
+    await stopDispatch(db, id, 'staff', staff.id); await log(Astro, 'ops', 'booking.dispatch', 'booking', id, 'stop');
+  } else if (o.action === 'quote' && b.service_code === 'cargo') {
+    const amt = Math.round(Number(o.amount)); if (amt > 0) { await db.batch([db.prepare('UPDATE bookings SET fare=? WHERE id=?').bind(amt, id), db.prepare("UPDATE cargo_orders SET quote_amount=?,quote_status='quoted' WHERE booking_id=?").bind(amt, id)]); await log(Astro, 'ops', 'booking.quote', 'booking', id, String(amt)); }
+  }
+  } catch (e) {
+    console.error('[bookings]', (e as Error).message);
+    error = /no such (column|table)/i.test((e as Error).message) ? 'Cơ sở dữ liệu chưa được cập nhật. Vào Hệ thống → Cơ sở dữ liệu và chạy migration mới nhất.' : 'Chưa xử lý được. Vui lòng thử lại.';
+  }
+  if (!error) return Astro.redirect('/admin/ops/bookings?ok=1');
+}
+await dispatchTickThrottled(db, Astro.locals.runtime.env).catch(() => null);
+const st = Astro.url.searchParams.get('status') ?? '', sv = Astro.url.searchParams.get('service') ?? '', q = Astro.url.searchParams.get('q')?.trim() ?? '';
+const page = Math.max(1, Number(Astro.url.searchParams.get('page')) || 1), per = 25;
+const where = ['1=1'], args: unknown[] = [];
+if (STATUS_LABEL[st]) { where.push('b.status=?'); args.push(st); }
+if (SERVICE_LABEL[sv]) { where.push('b.service_code=?'); args.push(sv); }
+if (q) { where.push('(b.code LIKE ? OR c.phone LIKE ? OR c.name LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
+const rows = await all<any>(db, `SELECT b.*,c.name cname,c.phone cphone,d.name dname FROM bookings b JOIN customers c ON c.id=b.customer_id LEFT JOIN drivers d ON d.id=b.driver_id
+  WHERE ${where.join(' AND ')} ORDER BY b.id DESC LIMIT ? OFFSET ?`, ...args, per + 1, (page - 1) * per);
+const list = rows.slice(0, per), more = rows.length > per;
+const drivers = canManage ? await all<any>(db, "SELECT id,name,phone,online FROM drivers WHERE status='verified' ORDER BY online DESC,name") : [];
+const ids = list.map((x) => x.id);
+const ph = ids.map(() => '?').join(',');
+// Chào chuyến + nhật ký (cần migration 0005/0006; chưa chạy thì bỏ qua, trang vẫn hoạt động như cũ)
+const offersBy: Record<number, any[]> = {}, eventsBy: Record<number, any[]> = {};
+if (ids.length) {
+  try { for (const x of await all<any>(db, `SELECT o.booking_id,o.status,o.eta_min,d.name FROM booking_offers o JOIN drivers d ON d.id=o.driver_id WHERE o.booking_id IN (${ph}) ORDER BY o.id`, ...ids)) (offersBy[x.booking_id] ??= []).push(x); } catch { /* chưa migrate */ }
+  try { for (const x of await all<any>(db, `SELECT booking_id,actor_type,event,created_at FROM booking_events WHERE booking_id IN (${ph}) ORDER BY id`, ...ids)) (eventsBy[x.booking_id] ??= []).push(x); } catch { /* chưa migrate */ }
+}
+const qs = (p: number) => `?page=${p}&status=${st}&service=${sv}&q=${encodeURIComponent(q)}`;
+---
+<AdminLayout title="Đơn và điều phối" mode="ops" crumbs={['Vận hành', 'Đơn']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật đơn.' : undefined}>
+  {error && <p role="alert" class="mb-4 text-red-600 font-semibold">{error}</p>}
+  <form class="flex flex-wrap gap-2 mb-4">
+    <input class="input !min-h-10 max-w-60" name="q" value={q} placeholder="Mã đơn, tên, số điện thoại…" />
+    <select class="input !min-h-10 max-w-44" name="status"><option value="">Mọi trạng thái</option>{Object.entries(STATUS_LABEL).map(([k, l]) => <option value={k} selected={k === st}>{l}</option>)}</select>
+    <select class="input !min-h-10 max-w-44" name="service"><option value="">Mọi dịch vụ</option>{Object.entries(SERVICE_LABEL).map(([k, l]) => <option value={k} selected={k === sv}>{l}</option>)}</select>
+    <button class="btn btn-outline sm">Lọc</button>
+  </form>
+  <div class="grid gap-3">
+    {list.length === 0 && <p class="card p-10 text-center text-slate-500">Chưa có đơn nào khớp bộ lọc.</p>}
+    {list.map((b) => (
+      <article class="card p-4">
+        <div class="flex flex-wrap items-center gap-3"><strong class="text-lg">{b.code}</strong><span class={`badge b-${b.status}`}>{STATUS_LABEL[b.status]}</span><span class="badge">{SERVICE_LABEL[b.service_code]}</span>{b.dispatch_status && <span class={`badge ${b.dispatch_status === 'exhausted' ? 'b-cancelled' : ''}`}>{DISPATCH_LABEL[b.dispatch_status]}</span>}
+          <span class="ml-auto text-sm text-slate-500">{fmtDate(b.created_at)}</span></div>
+        <div class="mt-2 grid gap-1 text-sm sm:grid-cols-2">
+          <p><b>Khách:</b> {b.cname} · {b.cphone}</p><p><b>Giá:</b> {vnd(b.fare)}{b.distance_km ? ` · ${b.distance_km} km` : ''}</p>
+          <p><b>Đón:</b> {b.pickup_address}</p><p><b>Đến:</b> {b.dropoff_address}</p>
+          <p><b>Tài xế:</b> {b.dname ?? 'Chưa gán'}{b.arrived_at && b.status === 'assigned' ? ' · đã đến điểm đón' : ''}</p>{b.note && <p><b>Ghi chú:</b> {b.note}</p>}
+        </div>
+        {!!(offersBy[b.id]?.length || eventsBy[b.id]?.length) && (
+          <details class="mt-2 text-sm"><summary class="cursor-pointer font-semibold text-brand">Chào chuyến và nhật ký</summary>
+            {offersBy[b.id]?.length ? <ul class="mt-1 grid gap-0.5">{offersBy[b.id].map((x, i) => <li>#{i + 1} {x.name}{x.eta_min ? ` (~${x.eta_min}′)` : ''} – {OFFER_LABEL[x.status] ?? x.status}</li>)}</ul> : null}
+            {eventsBy[b.id]?.length ? <ul class="mt-2 grid gap-0.5 text-slate-600">{eventsBy[b.id].map((x) => <li>{fmtDate(x.created_at)} · {ACTOR_LABEL[x.actor_type]} · {EVENT_LABEL[x.event] ?? x.event}</li>)}</ul> : null}
+          </details>)}
+        {canManage && (FLOW[b.status].length > 0 || b.service_code === 'cargo') && (
+          <div class="mt-3 flex flex-wrap items-end gap-2 border-t pt-3">
+            {FLOW[b.status].map((s) => <form method="post" data-confirm={s === 'cancelled' ? 'Hủy đơn này?' : undefined}><input type="hidden" name="id" value={b.id} /><input type="hidden" name="action" value="status" /><button name="status" value={s} class={`btn sm ${s === 'cancelled' ? 'text-red-600' : 'btn-brand'}`}>{STATUS_LABEL[s]}</button></form>)}
+            {b.service_code === 'ride' && !b.driver_id && ['new', 'confirmed'].includes(b.status) && b.dispatch_status !== 'searching' && b.pickup_lat != null && (
+              <form method="post"><input type="hidden" name="id" value={b.id} /><input type="hidden" name="action" value="dispatch" /><button class="btn btn-accent sm">Tìm tài xế tự động</button></form>)}
+            {b.dispatch_status === 'searching' && (
+              <form method="post"><input type="hidden" name="id" value={b.id} /><input type="hidden" name="action" value="stopdispatch" /><button class="btn btn-outline sm">Dừng tự tìm</button></form>)}
+            {['confirmed', 'assigned'].includes(b.status) && (
+              <form method="post" class="flex gap-2"><input type="hidden" name="id" value={b.id} /><input type="hidden" name="action" value="assign" />
+                <select class="input !min-h-9" name="driver_id" aria-label="Chọn tài xế" required><option value="">Chọn tài xế…</option>{drivers.map((dr) => <option value={dr.id}>{dr.name}{dr.online ? ' (online)' : ''}</option>)}</select>
+                <button class="btn btn-outline sm">Gán</button></form>)}
+            {b.service_code === 'cargo' && b.status !== 'completed' && b.status !== 'cancelled' && (
+              <form method="post" class="flex gap-2"><input type="hidden" name="id" value={b.id} /><input type="hidden" name="action" value="quote" />
+                <input class="input !min-h-9 w-36" name="amount" type="number" min="1000" step="1000" placeholder="Báo giá (đ)" aria-label="Báo giá" /><button class="btn btn-outline sm">Báo giá</button></form>)}
+          </div>
+        )}
+      </article>
+    ))}
+  </div>
+  <div class="mt-4 flex gap-2">{page > 1 && <a class="btn btn-outline sm" href={qs(page - 1)}>Trang trước</a>}{more && <a class="btn btn-outline sm" href={qs(page + 1)}>Trang sau</a>}</div>
+</AdminLayout>

@@ -1,0 +1,47 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../lib/db';
+import { need, body, log } from '../../../lib/admin';
+export const prerender = false;
+const d = need(Astro, 'cms.settings.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+const okHref = (h: string) => /^(\/[\w\-./#?=&]*|https:\/\/[^\s"'<>]+)$/.test(h);
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request);
+  if (o.action === 'add' && o.label && okHref(o.href)) {
+    await run(db, 'INSERT INTO menu_items (menu_id,parent_id,label,href,sort_order) VALUES (?,?,?,?,?)', Number(o.menu_id), o.parent_id ? Number(o.parent_id) : null, o.label.slice(0, 60), o.href, Number(o.sort_order) || 99);
+    await log(Astro, 'cms', 'menu.add', 'menu_item', o.label);
+  } else if (o.action === 'save') {
+    await run(db, 'UPDATE menu_items SET label=?,href=?,sort_order=?,enabled=? WHERE id=?', o.label.slice(0, 60), okHref(o.href) ? o.href : '/', Number(o.sort_order) || 0, o.enabled ? 1 : 0, Number(o.id));
+  } else if (o.action === 'delete') await run(db, 'DELETE FROM menu_items WHERE id=?', Number(o.id));
+  return Astro.redirect('/admin/cms/menus?ok=1');
+}
+const menus = await all<any>(db, 'SELECT * FROM menus');
+const items = await all<any>(db, 'SELECT * FROM menu_items ORDER BY menu_id,sort_order,id');
+---
+<AdminLayout title="Menu" mode="cms" crumbs={['Website', 'Menu']} notice={Astro.url.searchParams.get('ok') ? 'Đã lưu menu.' : undefined}>
+  {menus.map((m) => {
+    const list = items.filter((i) => i.menu_id === m.id), tops = list.filter((i) => !i.parent_id);
+    return (
+      <section class="card p-5 mb-6"><h2 class="font-bold text-lg mb-3">{m.name}</h2>
+        <div class="overflow-x-auto"><table class="tbl"><thead><tr><th>Nhãn</th><th>Liên kết</th><th>Thứ tự</th><th>Hiện</th><th></th></tr></thead><tbody>
+          {list.map((i) => (
+            <tr><td colspan="5" class="!p-0"><form method="post" class="grid grid-cols-[1fr_1.2fr_70px_50px_auto] gap-2 items-center p-2">
+              <input type="hidden" name="id" value={i.id} />
+              <input class="input !min-h-9" name="label" value={i.label} style={i.parent_id ? 'margin-left:1rem' : ''} aria-label="Nhãn" />
+              <input class="input !min-h-9" name="href" value={i.href} aria-label="Liên kết" />
+              <input class="input !min-h-9" name="sort_order" type="number" value={i.sort_order} aria-label="Thứ tự" />
+              <input type="checkbox" name="enabled" value="1" checked={!!i.enabled} aria-label="Hiện" class="w-5 h-5" />
+              <span class="whitespace-nowrap"><button name="action" value="save" class="btn btn-outline sm">Lưu</button> <button name="action" value="delete" class="btn sm text-red-600" formnovalidate>Xóa</button></span></form></td></tr>
+          ))}
+        </tbody></table></div>
+        <form method="post" class="mt-4 grid gap-2 sm:grid-cols-[1fr_1.2fr_180px_80px_auto] items-end"><input type="hidden" name="action" value="add" /><input type="hidden" name="menu_id" value={m.id} />
+          <div><label class="label" for={`l${m.id}`}>Mục mới</label><input class="input" id={`l${m.id}`} name="label" required /></div>
+          <div><label class="label" for={`h${m.id}`}>Liên kết</label><input class="input" id={`h${m.id}`} name="href" required placeholder="/dat-xe hoặc https://…" /></div>
+          <div><label class="label" for={`p${m.id}`}>Thuộc mục</label><select class="input" id={`p${m.id}`} name="parent_id"><option value="">— (cấp 1)</option>{tops.map((t) => <option value={t.id}>{t.label}</option>)}</select></div>
+          <div><label class="label" for={`s${m.id}`}>Thứ tự</label><input class="input" id={`s${m.id}`} name="sort_order" type="number" value="50" /></div>
+          <button class="btn btn-brand">Thêm</button></form>
+      </section>
+    );
+  })}
+</AdminLayout>

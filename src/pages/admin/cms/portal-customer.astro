@@ -1,0 +1,109 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { run } from '../../../lib/db';
+import { need, body, log } from '../../../lib/admin';
+import { getCustomerPortal, sanitizeCustomer, ICON_NAMES } from '../../../lib/portal';
+import { googleReady } from '../../../lib/google';
+export const prerender = false;
+const d = need(Astro, 'cms.portals.manage'); if (d) return d;
+const env = Astro.locals.runtime.env, db = env.DB;
+const SLOTS = 8;
+
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request);
+  if (o.reset === '1') {
+    await run(db, "DELETE FROM settings WHERE key='portal_customer'");
+    await log(Astro, 'cms', 'portal.customer.reset', 'settings', 'portal_customer');
+    return Astro.redirect('/admin/cms/portal-customer?ok=reset');
+  }
+  const raw = {
+    auth: {
+      methods: { phone: o.m_phone === 'on', google: o.m_google === 'on' },
+      loginTitle: o.loginTitle, loginSubtitle: o.loginSubtitle, registerTitle: o.registerTitle, registerSubtitle: o.registerSubtitle,
+      sideTitle: o.sideTitle, sideBullets: (o.sideBullets ?? '').split('\n').map((x) => x.trim()).filter(Boolean),
+      termsText: o.termsText, termsHref: o.termsHref,
+    },
+    home: {
+      greeting: o.greeting, tagline: o.tagline, showRecent: o.showRecent === 'on', showPlaces: o.showPlaces === 'on',
+      quickActions: Array.from({ length: SLOTS }, (_, i) => ({ order: Number(o[`qa_order_${i}`]) || i + 1, label: o[`qa_label_${i}`], href: o[`qa_href_${i}`], icon: o[`qa_icon_${i}`], enabled: o[`qa_on_${i}`] === 'on' }))
+        .filter((x) => x.label).sort((a, b) => a.order - b.order),
+      promo: { enabled: o.promoOn === 'on', title: o.promoTitle, text: o.promoText, href: o.promoHref, cta: o.promoCta },
+    },
+    support: { text: o.supportText },
+  };
+  await run(db, "INSERT INTO settings (key,value) VALUES ('portal_customer',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')", JSON.stringify(sanitizeCustomer(raw)));
+  await log(Astro, 'cms', 'portal.customer.update', 'settings', 'portal_customer');
+  return Astro.redirect('/admin/cms/portal-customer?ok=1');
+}
+const p = await getCustomerPortal(db);
+const qa = [...p.home.quickActions, ...Array(SLOTS).fill(null)].slice(0, SLOTS);
+const ok = Astro.url.searchParams.get('ok');
+const Sec = 'card p-5 grid gap-4';
+---
+<AdminLayout title="Giao diện cổng khách hàng" mode="cms" crumbs={['Website', 'Cổng khách hàng']} notice={ok === 'reset' ? 'Đã khôi phục mặc định.' : ok ? 'Đã lưu. Thay đổi hiển thị ngay trên website.' : undefined}>
+  <div class="grid gap-3 mb-5 md:grid-cols-3 text-sm">
+    <div class="card p-4"><p class="font-bold">Đăng nhập Google</p><p class={googleReady(env) ? 'text-emerald-700' : 'text-amber-700'}>{googleReady(env) ? 'Đã cấu hình' : 'Chưa cấu hình (thiếu GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET): nút Google sẽ tự ẩn'}</p></div>
+    <div class="card p-4"><p class="font-bold">Đăng nhập SMS OTP</p><p class={env.SMS_PROVIDER ? 'text-emerald-700' : 'text-amber-700'}>{env.SMS_PROVIDER ? `Nhà cung cấp: ${env.SMS_PROVIDER}` : 'Chưa cấu hình SMS_PROVIDER: chỉ chạy được trên máy dev (mã in ra terminal)'}</p></div>
+    <div class="card p-4"><p class="font-bold">Xem thử</p><p class="flex flex-wrap gap-x-3"><a class="text-brand font-semibold" target="_blank" href="/dang-nhap">Đăng nhập</a><a class="text-brand font-semibold" target="_blank" href="/dang-ky">Đăng ký</a><a class="text-brand font-semibold" target="_blank" href="/tai-khoan">Trang tài khoản</a></p></div>
+  </div>
+
+  <form method="post" class="grid gap-5 max-w-4xl">
+    <section class={Sec}><h2 class="font-extrabold text-lg">Đăng nhập và đăng ký</h2>
+      <div class="flex flex-wrap gap-6"><label class="flex gap-2 items-center font-semibold"><input type="checkbox" name="m_phone" checked={p.auth.methods.phone} /> Cho phép số điện thoại (OTP)</label>
+        <label class="flex gap-2 items-center font-semibold"><input type="checkbox" name="m_google" checked={p.auth.methods.google} /> Cho phép Google / Gmail</label></div>
+      <p class="text-xs text-slate-500 -mt-2">Phải bật ít nhất một cách; nếu tắt cả hai, hệ thống tự giữ số điện thoại.</p>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div><label class="label">Tiêu đề trang đăng nhập</label><input class="input" name="loginTitle" value={p.auth.loginTitle} maxlength="80" /></div>
+        <div><label class="label">Tiêu đề trang đăng ký</label><input class="input" name="registerTitle" value={p.auth.registerTitle} maxlength="80" /></div>
+        <div><label class="label">Mô tả trang đăng nhập</label><input class="input" name="loginSubtitle" value={p.auth.loginSubtitle} maxlength="200" /></div>
+        <div><label class="label">Mô tả trang đăng ký</label><input class="input" name="registerSubtitle" value={p.auth.registerSubtitle} maxlength="200" /></div>
+      </div>
+      <div><label class="label">Tiêu đề khung giới thiệu (cột trái)</label><input class="input" name="sideTitle" value={p.auth.sideTitle} maxlength="100" /></div>
+      <div><label class="label">Lợi ích hiển thị (mỗi dòng một ý, tối đa 5)</label><textarea class="input" name="sideBullets" rows="4">{p.auth.sideBullets.join('\n')}</textarea></div>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div><label class="label">Câu điều khoản</label><input class="input" name="termsText" value={p.auth.termsText} maxlength="300" /></div>
+        <div><label class="label">Link điều khoản (trang trong Admin → Trang)</label><input class="input" name="termsHref" value={p.auth.termsHref} placeholder="/p/dieu-khoan" /></div>
+      </div>
+    </section>
+
+    <section class={Sec}><h2 class="font-extrabold text-lg">Trang chủ tài khoản khách hàng</h2>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div><label class="label">Lời chào</label><input class="input" name="greeting" value={p.home.greeting} maxlength="30" /></div>
+        <div><label class="label">Câu dẫn</label><input class="input" name="tagline" value={p.home.tagline} maxlength="120" /></div>
+      </div>
+      <div class="flex flex-wrap gap-6"><label class="flex gap-2 items-center"><input type="checkbox" name="showRecent" checked={p.home.showRecent} /> Hiện “Chuyến gần đây”</label>
+        <label class="flex gap-2 items-center"><input type="checkbox" name="showPlaces" checked={p.home.showPlaces} /> Hiện “Địa chỉ đã lưu”</label></div>
+      <div><h3 class="font-bold mb-2">Lối tắt dịch vụ (tối đa {SLOTS}; xóa tên để bỏ ô; số nhỏ hiển thị trước)</h3>
+        <div class="grid gap-2">
+          {qa.map((a, i) => (
+            <div class="grid gap-2 grid-cols-[56px_1fr] sm:grid-cols-[56px_1fr_1.2fr_120px_auto] items-center">
+              <input class="input !min-h-10" type="number" name={`qa_order_${i}`} value={i + 1} aria-label="Thứ tự" />
+              <input class="input !min-h-10" name={`qa_label_${i}`} value={a?.label ?? ''} placeholder="Tên (vd: Đặt xe)" maxlength="30" />
+              <input class="input !min-h-10" name={`qa_href_${i}`} value={a?.href ?? ''} placeholder="/dat-xe" />
+              <select class="input !min-h-10" name={`qa_icon_${i}`}>{ICON_NAMES.map((n) => <option value={n} selected={(a?.icon ?? 'car') === n}>{n}</option>)}</select>
+              <label class="flex gap-1 items-center text-sm"><input type="checkbox" name={`qa_on_${i}`} checked={a ? a.enabled : true} /> Hiện</label>
+            </div>
+          ))}
+        </div></div>
+    </section>
+
+    <section class={Sec}><h2 class="font-extrabold text-lg">Banner khuyến mãi</h2>
+      <label class="flex gap-2 items-center font-semibold"><input type="checkbox" name="promoOn" checked={p.home.promo.enabled} /> Bật banner</label>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div><label class="label">Tiêu đề</label><input class="input" name="promoTitle" value={p.home.promo.title} maxlength="80" /></div>
+        <div><label class="label">Nội dung ngắn</label><input class="input" name="promoText" value={p.home.promo.text} maxlength="200" /></div>
+        <div><label class="label">Link</label><input class="input" name="promoHref" value={p.home.promo.href} placeholder="/tin-tuc/khuyen-mai" /></div>
+        <div><label class="label">Chữ nút</label><input class="input" name="promoCta" value={p.home.promo.cta} maxlength="24" /></div>
+      </div>
+    </section>
+
+    <section class={Sec}><h2 class="font-extrabold text-lg">Hỗ trợ</h2>
+      <div><label class="label">Dòng hỗ trợ cuối trang tài khoản</label><input class="input" name="supportText" value={p.support.text} maxlength="200" /></div>
+      <p class="text-xs text-slate-500">Số điện thoại hỗ trợ lấy từ Admin → Website → Cấu hình.</p></section>
+
+    <div class="flex gap-3 flex-wrap">
+      <button class="btn btn-brand">Lưu thay đổi</button>
+      <button class="btn btn-outline !border-red-300 !text-red-600" name="reset" value="1" formnovalidate onclick="return confirm('Khôi phục toàn bộ giao diện cổng khách hàng về mặc định?')">Khôi phục mặc định</button>
+    </div>
+  </form>
+</AdminLayout>

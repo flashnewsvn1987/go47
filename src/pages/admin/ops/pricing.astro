@@ -1,0 +1,55 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../lib/db';
+import { need, body, log, SERVICE_LABEL } from '../../../lib/admin';
+export const prerender = false;
+const d = need(Astro, 'ops.pricing.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request); const n = (v: string) => Math.max(0, Math.round(Number(v)) || 0);
+  if (o.action === 'save') {
+    const core = [o.label.slice(0, 60) || 'Loại xe', n(o.base_fare), n(o.per_km), n(o.waiting_per_min), n(o.min_fare), n(o.extra_fee), o.enabled ? 1 : 0] as const;
+    try {   // cột mới của migration 0005 (mô tả, số chỗ, ảnh, phụ thu, km đầu)
+      await run(db, 'UPDATE pricing_rules SET label=?,base_fare=?,per_km=?,waiting_per_min=?,min_fare=?,extra_fee=?,enabled=?,description=?,seats=?,image_url=?,surge_pct=?,base_km=? WHERE id=?',
+        ...core, (o.description ?? '').slice(0, 120) || null, n(o.seats) || null, /^(\/media\/|https:\/\/)[\w\-./%?=&~:]+$/.test(o.image_url ?? '') ? o.image_url : null, Math.min(100, n(o.surge_pct)), Math.max(0, Number(o.base_km) || 0), Number(o.id));
+    } catch {   // chưa chạy migration 0005: vẫn lưu các trường cũ
+      await run(db, 'UPDATE pricing_rules SET label=?,base_fare=?,per_km=?,waiting_per_min=?,min_fare=?,extra_fee=?,enabled=? WHERE id=?', ...core, Number(o.id));
+    }
+    await log(Astro, 'ops', 'pricing.update', 'pricing_rule', o.id);
+  } else if (o.action === 'add' && SERVICE_LABEL[o.service_code] && /^[a-z0-9-]{2,30}$/.test(o.vehicle_category ?? '')) {
+    try { await run(db, 'INSERT INTO pricing_rules (service_code,vehicle_category,label,base_fare,per_km,waiting_per_min,min_fare,extra_fee) VALUES (?,?,?,?,?,?,?,?)', o.service_code, o.vehicle_category, o.label.slice(0, 60), n(o.base_fare), n(o.per_km), n(o.waiting_per_min), n(o.min_fare), n(o.extra_fee)); await log(Astro, 'ops', 'pricing.create', 'pricing_rule', o.vehicle_category); } catch {}
+  }
+  return Astro.redirect('/admin/ops/pricing?ok=1');
+}
+const rules = await all<any>(db, 'SELECT * FROM pricing_rules ORDER BY service_code,sort_order,id');
+const cols = ['base_fare', 'per_km', 'waiting_per_min', 'min_fare', 'extra_fee'] as const;
+---
+<AdminLayout title="Bảng giá" mode="ops" crumbs={['Vận hành', 'Bảng giá']} notice={Astro.url.searchParams.get('ok') ? 'Đã lưu bảng giá.' : undefined}>
+  <p class="mb-4 text-slate-600 max-w-3xl">Giá tạm tính trên website được tính từ bảng này: Giá = max(giá tối thiểu, giá mở cửa + đơn giá/km × km + phụ phí), làm tròn đến 1.000 đ. Với dịch vụ Đặt xe, bạn còn đặt được: mô tả, số chỗ, phụ thu cao điểm (%), số km đầu nằm trong giá mở cửa, ảnh xe. <b>Xe máy và Xe cao cấp được thêm sẵn ở trạng thái TẮT</b>: hãy đặt giá thật rồi tích “Bật”. Nếu giá mở cửa và đơn giá/km đều bằng 0, khách sẽ nhận “báo giá khi xác nhận”. <b>Các số ban đầu chỉ là giá khởi tạo, hãy đặt lại bằng giá thật trước khi mở bán.</b></p>
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Dịch vụ</th><th>Loại xe</th><th>Mở cửa</th><th>Đ/km</th><th>Chờ/phút</th><th>Tối thiểu</th><th>Phụ phí</th><th>Bật</th><th></th></tr></thead><tbody>
+    {rules.map((r) => <tr><td colspan="9" class="!p-0"><form method="post" class="flex items-center gap-2 p-2"><input type="hidden" name="action" value="save" /><input type="hidden" name="id" value={r.id} />
+      <span class="w-28 font-semibold shrink-0">{SERVICE_LABEL[r.service_code]}</span><input class="input !min-h-9 w-36" name="label" value={r.label} aria-label="Tên loại xe" />
+      {cols.map((k) => <input class="input !min-h-9 w-24" name={k} type="number" min="0" step="500" value={String(r[k])} aria-label={k} />)}
+      <input type="checkbox" name="enabled" value="1" checked={!!r.enabled} class="w-5 h-5" aria-label="Bật" /><button class="btn btn-brand sm">Lưu</button>
+      {'surge_pct' in r && r.service_code === 'ride' && (
+        <div class="basis-full flex flex-wrap gap-2 pt-1 pl-32 text-sm">
+          <input class="input !min-h-9 w-56" name="description" value={r.description ?? ''} placeholder="Mô tả hiển thị cho khách" aria-label="Mô tả" />
+          <input class="input !min-h-9 w-20" name="seats" type="number" min="1" max="50" value={r.seats ?? ''} placeholder="Số chỗ" aria-label="Số chỗ" />
+          <input class="input !min-h-9 w-28" name="surge_pct" type="number" min="0" max="100" value={String(r.surge_pct ?? 0)} aria-label="Phụ thu cao điểm %" title="Phụ thu cao điểm (%)" />
+          <input class="input !min-h-9 w-24" name="base_km" type="number" min="0" step="0.5" value={String(r.base_km ?? 0)} aria-label="Số km đầu" title="Số km đầu nằm trong giá mở cửa" />
+          <input class="input !min-h-9 w-56" name="image_url" value={r.image_url ?? ''} placeholder="Ảnh xe (/media/... hoặc https://...)" aria-label="Ảnh xe" />
+        </div>)}
+      </form></td></tr>)}
+  </tbody></table></div>
+  <form method="post" class="card p-5 mt-5 grid gap-3 sm:grid-cols-4 items-end"><input type="hidden" name="action" value="add" />
+    <h2 class="sm:col-span-4 font-bold">Thêm loại xe / mức giá</h2>
+    <div><label class="label" for="sc">Dịch vụ</label><select class="input" id="sc" name="service_code">{Object.entries(SERVICE_LABEL).map(([k, l]) => <option value={k}>{l}</option>)}</select></div>
+    <div><label class="label" for="vc">Mã loại xe (a-z, 0-9, -)</label><input class="input" id="vc" name="vehicle_category" required pattern="[a-z0-9\-]{2,30}" /></div>
+    <div><label class="label" for="lb">Tên hiển thị</label><input class="input" id="lb" name="label" required /></div>
+    <div><label class="label" for="bf">Mở cửa (đ)</label><input class="input" id="bf" name="base_fare" type="number" value="0" /></div>
+    <div><label class="label" for="pk">Đ/km</label><input class="input" id="pk" name="per_km" type="number" value="0" /></div>
+    <div><label class="label" for="wm">Chờ/phút</label><input class="input" id="wm" name="waiting_per_min" type="number" value="0" /></div>
+    <div><label class="label" for="mf">Tối thiểu</label><input class="input" id="mf" name="min_fare" type="number" value="0" /></div>
+    <div class="grid grid-cols-[1fr_auto] gap-2 items-end"><div><label class="label" for="ef">Phụ phí</label><input class="input" id="ef" name="extra_fee" type="number" value="0" /></div><button class="btn btn-brand">Thêm</button></div>
+  </form>
+</AdminLayout>

@@ -1,0 +1,113 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, first, run } from '../../../lib/db';
+import { need, body, log, fmtDate } from '../../../lib/admin';
+import { hashPassword, can } from '../../../lib/auth';
+export const prerender = false;
+const d = need(Astro, 'system.users.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB, me = Astro.locals.user!;
+const iAmSuper = me.roles.includes('SUPER_ADMIN');
+const roles = await all<any>(db, 'SELECT id,code,name FROM roles ORDER BY id');
+const roleOk = (ids: number[]) => ids.filter((id) => roles.some((r) => r.id === id && (iAmSuper || r.code !== 'SUPER_ADMIN')));   // chỉ Super Admin được cấp Super Admin
+let msg = '', err = '';
+const superCountExcluding = async (uid: number) => (await first<{ n: number }>(db,
+  `SELECT COUNT(DISTINCT u.id) n FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE r.code='SUPER_ADMIN' AND u.status='active' AND u.id<>?`, uid))?.n ?? 0;
+const isSuper = async (uid: number) => !!(await first(db, "SELECT 1 x FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? AND r.code='SUPER_ADMIN'", uid));
+
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  const g = (k: string) => String(fd.get(k) ?? '').trim();
+  const action = g('action'), uid = Number(g('id'));
+  const ids = roleOk(fd.getAll('roles').map(Number).filter(Boolean));
+  try {
+    if (action === 'create') {
+      const email = g('email').toLowerCase(), name = g('name').slice(0, 80), pw = String(fd.get('password') ?? '');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) err = 'Email chưa hợp lệ.';
+      else if (!name) err = 'Vui lòng nhập tên.';
+      else if (pw.length < 10) err = 'Mật khẩu tối thiểu 10 ký tự.';
+      else if (ids.length === 0) err = 'Chọn ít nhất một vai trò.';
+      else {
+        const r = await run(db, 'INSERT INTO users (email,name,password_hash) VALUES (?,?,?)', email, name, await hashPassword(pw));
+        const nid = Number(r.meta.last_row_id);
+        await db.batch(ids.map((rid) => db.prepare('INSERT INTO user_roles (user_id,role_id) VALUES (?,?)').bind(nid, rid)));
+        await log(Astro, 'system', 'user.create', 'user', nid, email); msg = 'Đã tạo tài khoản nhân viên.';
+      }
+    } else if (uid && action === 'save') {
+      const target = await first<any>(db, 'SELECT id FROM users WHERE id=?', uid);
+      if (!target) err = 'Không tìm thấy người dùng.';
+      else {
+        const wasSuper = await isSuper(uid);
+        if (wasSuper && !iAmSuper) err = 'Chỉ Super Admin mới sửa được tài khoản Super Admin.';
+        else {
+          const superRoleId = roles.find((r) => r.code === 'SUPER_ADMIN')!.id;
+          const newIds = iAmSuper ? ids : [...ids, ...(wasSuper ? [superRoleId] : [])];
+          const status = g('status') === 'disabled' ? 'disabled' : 'active';
+          const loses = wasSuper && (!newIds.includes(superRoleId) || status === 'disabled');
+          if (uid === me.id && (status === 'disabled' || newIds.length === 0)) err = 'Bạn không thể tự khóa hoặc tự gỡ hết vai trò của mình.';
+          else if (loses && (await superCountExcluding(uid)) === 0) err = 'Phải còn ít nhất một Super Admin đang hoạt động.';
+          else if (newIds.length === 0) err = 'Chọn ít nhất một vai trò.';
+          else {
+            const stmts = [db.prepare('UPDATE users SET name=?,status=? WHERE id=?').bind(g('name').slice(0, 80) || 'Nhân viên', status, uid), db.prepare('DELETE FROM user_roles WHERE user_id=?').bind(uid),
+              ...newIds.map((rid) => db.prepare('INSERT INTO user_roles (user_id,role_id) VALUES (?,?)').bind(uid, rid))];
+            if (status === 'disabled') stmts.push(db.prepare('DELETE FROM sessions WHERE user_id=?').bind(uid));   // khóa là đăng xuất ngay
+            await db.batch(stmts);
+            await log(Astro, 'system', 'user.update', 'user', uid, `status=${status}; roles=${newIds.join(',')}`); msg = 'Đã cập nhật người dùng.';
+          }
+        }
+      }
+    } else if (uid && action === 'reset') {
+      const pw = String(fd.get('password') ?? '');
+      if (pw.length < 10) err = 'Mật khẩu mới tối thiểu 10 ký tự.';
+      else if ((await isSuper(uid)) && !iAmSuper) err = 'Chỉ Super Admin mới đặt lại mật khẩu Super Admin.';
+      else {
+        await db.batch([db.prepare('UPDATE users SET password_hash=? WHERE id=?').bind(await hashPassword(pw), uid), db.prepare('DELETE FROM sessions WHERE user_id=?').bind(uid)]);
+        await log(Astro, 'system', 'user.reset_password', 'user', uid); msg = 'Đã đặt lại mật khẩu và đăng xuất người dùng khỏi mọi thiết bị.';
+      }
+    }
+  } catch (e) { err = String((e as Error).message).includes('UNIQUE') ? 'Email này đã được dùng.' : 'Không thực hiện được thao tác.'; }
+}
+const q = Astro.url.searchParams.get('q')?.trim() ?? '';
+const users = await all<any>(db, `SELECT u.id,u.email,u.name,u.status,u.last_login_at,u.created_at,
+  (SELECT GROUP_CONCAT(r.id) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id) AS role_ids,
+  (SELECT GROUP_CONCAT(r.name, ', ') FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id) AS role_names
+  FROM users u ${q ? 'WHERE u.email LIKE ? OR u.name LIKE ?' : ''} ORDER BY u.id LIMIT 200`, ...(q ? [`%${q}%`, `%${q}%`] : []));
+const assignable = roles.filter((r) => iAmSuper || r.code !== 'SUPER_ADMIN');
+---
+<AdminLayout title="Người dùng" mode="home" crumbs={['Hệ thống', 'Người dùng']}>
+  {msg && <p role="status" class="mb-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 px-4 py-3 font-semibold">{msg}</p>}
+  {err && <p role="alert" class="mb-4 rounded-xl bg-red-50 border border-red-200 text-red-800 px-4 py-3 font-semibold">{err}</p>}
+  <div class="grid gap-6 xl:grid-cols-[1.6fr_1fr] items-start">
+    <section class="card p-5">
+      <form class="flex gap-2 mb-4"><input class="input !min-h-10" name="q" value={q} placeholder="Tìm email hoặc tên…" /><button class="btn btn-outline sm">Tìm</button></form>
+      <div class="grid gap-3">
+        {users.map((u) => {
+          const mine = new Set(String(u.role_ids ?? '').split(',').map(Number));
+          return (
+            <details class="border border-slate-200 rounded-xl">
+              <summary class="cursor-pointer list-none p-3 flex flex-wrap items-center gap-2"><span class="font-semibold">{u.name}</span><span class="text-sm text-slate-500">{u.email}</span>
+                <span class={`badge ${u.status === 'active' ? 'b-active' : 'b-blocked'}`}>{u.status === 'active' ? 'Hoạt động' : 'Đã khóa'}</span><span class="text-sm text-slate-600 ml-auto">{u.role_names ?? 'Chưa có vai trò'}</span></summary>
+              <div class="p-3 border-t border-slate-100 grid gap-4">
+                <form method="post" class="grid gap-3"><input type="hidden" name="action" value="save" /><input type="hidden" name="id" value={u.id} />
+                  <div class="grid gap-3 sm:grid-cols-2"><div><label class="label" for={`n${u.id}`}>Tên</label><input class="input" id={`n${u.id}`} name="name" value={u.name} required /></div>
+                    <div><label class="label" for={`s${u.id}`}>Trạng thái</label><select class="input" id={`s${u.id}`} name="status"><option value="active" selected={u.status === 'active'}>Hoạt động</option><option value="disabled" selected={u.status !== 'active'}>Khóa</option></select></div></div>
+                  <fieldset><legend class="label">Vai trò</legend><div class="flex flex-wrap gap-3">{assignable.map((r) => <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="roles" value={r.id} checked={mine.has(r.id)} class="w-4 h-4" />{r.name}</label>)}</div></fieldset>
+                  <p class="text-xs text-slate-500">Lần đăng nhập cuối: {fmtDate(u.last_login_at)} · Tạo: {fmtDate(u.created_at)}</p>
+                  <button class="btn btn-brand sm justify-self-start">Lưu thay đổi</button></form>
+                <form method="post" class="grid gap-2 sm:grid-cols-[1fr_auto] items-end border-t pt-3" data-confirm="Đặt lại mật khẩu và đăng xuất người này khỏi mọi thiết bị?"><input type="hidden" name="action" value="reset" /><input type="hidden" name="id" value={u.id} />
+                  <div><label class="label" for={`p${u.id}`}>Đặt lại mật khẩu (≥ 10 ký tự)</label><input class="input" id={`p${u.id}`} name="password" type="password" minlength="10" autocomplete="new-password" required /></div><button class="btn btn-outline sm">Đặt lại</button></form>
+              </div>
+            </details>
+          );
+        })}
+        {users.length === 0 && <p class="text-slate-500">Không có người dùng phù hợp.</p>}
+      </div>
+    </section>
+    <form method="post" class="card p-5 grid gap-3 xl:sticky xl:top-20"><h2 class="font-bold text-lg">Thêm nhân viên</h2><input type="hidden" name="action" value="create" />
+      <div><label class="label" for="c-email">Email</label><input class="input" id="c-email" name="email" type="email" required autocomplete="off" /></div>
+      <div><label class="label" for="c-name">Họ tên</label><input class="input" id="c-name" name="name" required maxlength="80" /></div>
+      <div><label class="label" for="c-pw">Mật khẩu ban đầu (≥ 10 ký tự)</label><input class="input" id="c-pw" name="password" type="password" minlength="10" required autocomplete="new-password" /></div>
+      <fieldset><legend class="label">Vai trò</legend><div class="grid gap-1">{assignable.map((r) => <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="roles" value={r.id} class="w-4 h-4" />{r.name}</label>)}</div></fieldset>
+      <button class="btn btn-brand">Tạo tài khoản</button>
+      <p class="text-xs text-slate-500">Nhân viên đăng nhập tại /admin/login. Hãy yêu cầu đổi mật khẩu ngay lần đầu.</p></form>
+  </div>
+</AdminLayout>

@@ -1,0 +1,146 @@
+---
+/**
+ * TRANG DEMO – tạo nhanh tài khoản Khách / Đối tác (tài xế) / Admin để kiểm tra hệ thống khi CHƯA cài OTP SMS và Google.
+ * An toàn: chỉ hoạt động khi đặt secret DEMO_CODE (>= 8 ký tự) và người dùng nhập đúng mã. XÓA DEMO_CODE khi kiểm tra xong.
+ * Không tạo được Super Admin. Không đăng nhập vào tài khoản đã có (số điện thoại/email trùng sẽ bị từ chối).
+ */
+import '../../styles/global.css';
+import { all, first, run } from '../../lib/db';
+import { sha256, hashPassword, createSession, SESSION_COOKIE, audit } from '../../lib/auth';
+import { ACC_COOKIE, createAccountSession, createPhoneAccount } from '../../lib/account';
+import { normPhone, phone as phoneSchema } from '../../lib/booking';
+import { rateLimit, clientIp } from '../../lib/rate';
+import { syncPartner, type AppRow } from '../../lib/application';
+export const prerender = false;
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+
+const env = Astro.locals.runtime.env, db = env.DB;
+const enabled = !!env.DEMO_CODE && env.DEMO_CODE.length >= 8;
+const roles = enabled ? await all<{ code: string; name: string }>(db, "SELECT code,name FROM roles WHERE code<>'SUPER_ADMIN' ORDER BY id").catch(() => []) : [];
+const cats = enabled ? await all<{ vehicle_category: string; label: string }>(db, "SELECT vehicle_category,label FROM pricing_rules WHERE service_code='ride' AND enabled=1 ORDER BY sort_order").catch(() => []) : [];
+let error = '', tab = 'customer';
+const randPhone = () => '090' + String(crypto.getRandomValues(new Uint32Array(1))[0] % 10_000_000).padStart(7, '0');
+
+if (Astro.request.method === 'POST' && enabled) {
+  const fd = await Astro.request.formData();
+  const g = (k: string) => String(fd.get(k) ?? '').trim();
+  const role = g('role'), ip = clientIp(Astro.request);
+  tab = ['customer', 'partner', 'admin'].includes(role) ? role : 'customer';
+  const secure = Astro.url.protocol === 'https:';
+  try {
+    if (!(await rateLimit(env.KV, `demo:${ip}`, 20, 900))) error = 'Thử quá nhiều lần. Vui lòng đợi 15 phút.';
+    else if ((await sha256(g('code'))) !== (await sha256(env.DEMO_CODE!))) error = 'Mã demo chưa đúng.';
+    else if (tab === 'admin') {
+      const email = g('email').toLowerCase(), name = g('name').slice(0, 80) || 'Nhân viên demo', pw = String(fd.get('password') ?? ''), rc = g('roleCode');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) error = 'Email chưa hợp lệ.';
+      else if (pw.length < 10) error = 'Mật khẩu tối thiểu 10 ký tự.';
+      else if (!roles.some((r) => r.code === rc)) error = 'Vai trò không hợp lệ.';
+      else if (await first(db, 'SELECT id FROM users WHERE email=?', email)) error = 'Email này đã có tài khoản quản trị. Dùng email khác.';
+      else {
+        const r = await run(db, 'INSERT INTO users (email,name,password_hash) VALUES (?,?,?)', email, name, await hashPassword(pw));
+        const uid = Number(r.meta.last_row_id);
+        await run(db, 'INSERT INTO user_roles (user_id,role_id) SELECT ?,id FROM roles WHERE code=?', uid, rc);
+        const s = await createSession(db, uid, ip);
+        Astro.cookies.set(SESSION_COOKIE, s.token, { httpOnly: true, secure, sameSite: 'lax', path: '/', maxAge: s.maxAge });
+        await audit(db, null, 'auth', 'demo_admin_created', 'user', uid, `${email} (${rc})`, ip);
+        return Astro.redirect('/admin');
+      }
+    } else {
+      const name = g('name').slice(0, 80), ph = normPhone(g('phone') || randPhone());
+      if (name.length < 2) error = 'Vui lòng nhập họ tên.';
+      else if (!phoneSchema.safeParse(ph).success) error = 'Số điện thoại chưa đúng.';
+      else if (await first(db, 'SELECT id FROM accounts WHERE phone=?', ph)) error = 'Số điện thoại này đã có tài khoản. Để trống ô số để hệ thống tự tạo số demo mới.';
+      else if (tab === 'partner' && await first(db, 'SELECT id FROM drivers WHERE phone=?', ph)) error = 'Số này đã có hồ sơ tài xế. Để trống ô số để tạo số demo mới.';
+      else {
+        const accId = await createPhoneAccount(db, ph, name);
+        const s = await createAccountSession(db, accId, ip);
+        Astro.cookies.set(ACC_COOKIE, s.token, { path: '/', httpOnly: true, sameSite: 'lax', secure, maxAge: s.maxAge });
+        if (tab === 'customer') return Astro.redirect('/tai-khoan');
+
+        // Đối tác tài xế: tạo hồ sơ gửi sẵn để admin duyệt, hoặc duyệt luôn để thử ứng dụng tài xế
+        const preApprove = g('approve') === '1';
+        const data = { fullName: name, contactPhone: ph, ownVehicle: '1' };
+        const ar = await run(db, "INSERT INTO partner_applications (account_id,type,services,data,status,submitted_at) VALUES (?,?,?,?,'submitted',datetime('now'))",
+          accId, 'driver', JSON.stringify(['ride']), JSON.stringify(data));
+        const app = (await first<AppRow>(db, 'SELECT * FROM partner_applications WHERE id=?', Number(ar.meta.last_row_id)))!;
+        const pid = await syncPartner(db, app, 'driver', data, ['ride'], null);
+        await run(db, 'UPDATE partner_applications SET partner_id=? WHERE id=?', pid, app.id);
+        await run(db, "INSERT INTO notifications (type,title,body,href) VALUES ('partner',?,?,?)", `Hồ sơ đối tác DEMO: ${name}`, `driver · ${ph}`, '/admin/ops/applications');
+        if (preApprove) {
+          const cat = cats.some((c) => c.vehicle_category === g('vehicle')) ? g('vehicle') : (cats[0]?.vehicle_category ?? 'taxi-4');
+          await run(db, "UPDATE partner_applications SET status='approved',reviewed_at=datetime('now') WHERE id=?", app.id);
+          await run(db, "UPDATE partners SET status='approved' WHERE id=?", pid);
+          await run(db, "UPDATE drivers SET status='verified',account_id=?,vehicle_category=? WHERE partner_id=?", accId, cat, pid);
+          return Astro.redirect('/tai-xe/app');
+        }
+        return Astro.redirect('/doi-tac/ho-so');
+      }
+    }
+  } catch (e) { error = 'Không tạo được tài khoản demo: ' + (e as Error).message + '. Hãy chắc chắn đã chạy đủ migration (Admin → Hệ thống → Cơ sở dữ liệu).'; }
+}
+const tabs: [string, string][] = [['customer', 'Khách hàng'], ['partner', 'Đối tác (tài xế)'], ['admin', 'Admin / nhân viên']];
+---
+<html lang="vi"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="robots" content="noindex,nofollow" />
+<title>Đăng ký DEMO – GO47</title><link rel="icon" href="/favicon.png" /></head>
+<body class="min-h-screen bg-navy grid place-items-start justify-items-center p-4 py-8">
+  <div class="card w-full max-w-md p-6 grid gap-4">
+    <img src="/logos/go47-logo-full.png" alt="GO47" class="h-11 w-auto justify-self-start" />
+    <div><h1 class="text-xl font-extrabold">Đăng ký DEMO</h1>
+      <p class="text-sm text-slate-600 mt-1">Tạo nhanh tài khoản để kiểm tra, không cần OTP hay Gmail. Chỉ dùng khi thử nghiệm.</p></div>
+
+    {!enabled && (
+      <div class="grid gap-2 text-sm"><p class="font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">Trang demo đang tắt.</p>
+        <p>Trong Cloudflare: <b>Workers &amp; Pages → go47 → Settings → Variables and Secrets → Add</b>. Loại <b>Secret</b>, tên <code>DEMO_CODE</code>, giá trị là chuỗi bạn tự đặt (từ 8 ký tự). Bấm Deploy rồi tải lại trang này. Kiểm tra xong hãy <b>xóa</b> biến này.</p></div>
+    )}
+
+    {enabled && (<>
+      <div class="flex gap-1 rounded-xl bg-slate-100 p-1" role="tablist" id="tabs">
+        {tabs.map(([k, l]) => <button type="button" role="tab" data-tab={k} aria-selected={String(k === tab)} class="flex-1 rounded-lg px-2 py-2 text-sm font-bold aria-selected:bg-white aria-selected:shadow aria-selected:text-brand">{l}</button>)}
+      </div>
+      {error && <p role="alert" class="text-red-600 font-semibold text-sm">{error}</p>}
+
+      <form method="post" data-pane="customer" class="grid gap-3" hidden={tab !== 'customer'}>
+        <input type="hidden" name="role" value="customer" />
+        <p class="text-sm text-slate-600">Tạo tài khoản khách và đăng nhập ngay, sau đó thử <a class="text-brand font-semibold" href="/dat-xe">Đặt xe</a>.</p>
+        <div><label class="label" for="c-name">Họ tên</label><input class="input" id="c-name" name="name" value="Khách Demo" required maxlength="80" /></div>
+        <div><label class="label" for="c-phone">Số điện thoại (để trống = tự tạo)</label><input class="input" id="c-phone" name="phone" type="tel" inputmode="tel" placeholder="0900000001" /></div>
+        <div><label class="label" for="c-code">Mã demo (DEMO_CODE)</label><input class="input" id="c-code" name="code" type="password" required autocomplete="off" /></div>
+        <button class="btn btn-brand">Tạo tài khoản khách</button>
+      </form>
+
+      <form method="post" data-pane="partner" class="grid gap-3" hidden={tab !== 'partner'}>
+        <input type="hidden" name="role" value="partner" />
+        <p class="text-sm text-slate-600">Tạo tài khoản đối tác tài xế cùng hồ sơ đã gửi. Admin sẽ thấy hồ sơ ở <b>Vận hành → Hồ sơ đối tác</b>.</p>
+        <div><label class="label" for="p-name">Họ tên tài xế</label><input class="input" id="p-name" name="name" value="Tài Xế Demo" required maxlength="80" /></div>
+        <div><label class="label" for="p-phone">Số điện thoại (để trống = tự tạo)</label><input class="input" id="p-phone" name="phone" type="tel" inputmode="tel" placeholder="0900000002" /></div>
+        <label class="flex items-start gap-2 text-sm"><input type="checkbox" name="approve" value="1" class="mt-1" /><span><b>Duyệt sẵn</b> để dùng ngay ứng dụng tài xế. Bỏ chọn nếu muốn thử luồng admin duyệt hồ sơ.</span></label>
+        {cats.length > 0 && <div><label class="label" for="p-veh">Loại xe (khi duyệt sẵn)</label><select class="input" id="p-veh" name="vehicle">{cats.map((c) => <option value={c.vehicle_category}>{c.label}</option>)}</select></div>}
+        <div><label class="label" for="p-code">Mã demo (DEMO_CODE)</label><input class="input" id="p-code" name="code" type="password" required autocomplete="off" /></div>
+        <button class="btn btn-brand">Tạo tài khoản đối tác</button>
+      </form>
+
+      <form method="post" data-pane="admin" class="grid gap-3" hidden={tab !== 'admin'}>
+        <input type="hidden" name="role" value="admin" />
+        <p class="text-sm text-slate-600">Tạo nhân viên quản trị theo vai trò để thử phân quyền. Không tạo được Super Admin.</p>
+        <div><label class="label" for="a-name">Tên hiển thị</label><input class="input" id="a-name" name="name" value="Điều phối demo" maxlength="80" /></div>
+        <div><label class="label" for="a-email">Email đăng nhập</label><input class="input" id="a-email" name="email" type="email" value="dieuphoi.demo@go47.test" required autocomplete="off" /></div>
+        <div><label class="label" for="a-role">Vai trò</label><select class="input" id="a-role" name="roleCode">{roles.map((r) => <option value={r.code} selected={r.code === 'DISPATCHER'}>{r.name}</option>)}</select></div>
+        <div><label class="label" for="a-pw">Mật khẩu (từ 10 ký tự)</label><input class="input" id="a-pw" name="password" type="text" minlength="10" required autocomplete="off" placeholder="Demo@12345678" /></div>
+        <div><label class="label" for="a-code">Mã demo (DEMO_CODE)</label><input class="input" id="a-code" name="code" type="password" required autocomplete="off" /></div>
+        <button class="btn btn-brand">Tạo tài khoản admin</button>
+      </form>
+
+      <p class="text-xs text-slate-500">Mỗi vai trò dùng cookie riêng, nên bạn có thể thử cả khách, đối tác và admin trên cùng một trình duyệt. Đăng xuất khách tại <a class="text-brand" href="/tai-khoan">Tài khoản</a>, admin tại <a class="text-brand" href="/admin">Admin</a>.</p>
+    </>)}
+  </div>
+  <script is:inline>
+    (function () {
+      var tabs = document.querySelectorAll('#tabs [data-tab]'), panes = document.querySelectorAll('[data-pane]');
+      function show(k) {
+        tabs.forEach(function (t) { t.setAttribute('aria-selected', String(t.dataset.tab === k)); });
+        panes.forEach(function (p) { p.hidden = p.dataset.pane !== k; });
+      }
+      tabs.forEach(function (t) { t.addEventListener('click', function () { show(t.dataset.tab); }); });
+    })();
+  </script>
+</body></html>

@@ -1,0 +1,33 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import { all, run } from '../../lib/db';
+import { body, fmtDate } from '../../lib/admin';
+import { can } from '../../lib/auth';
+export const prerender = false;
+const db = Astro.locals.runtime.env.DB, u = Astro.locals.user!;
+if (!can(u, 'ops.access') && !can(u, 'cms.access')) return new Response('Bạn không có quyền xem thông báo.', { status: 403 });
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request);
+  if (o.action === 'read' && Number(o.id)) await run(db, "UPDATE notifications SET read_at=datetime('now') WHERE id=? AND read_at IS NULL", Number(o.id));
+  if (o.action === 'read_all') await run(db, "UPDATE notifications SET read_at=datetime('now') WHERE read_at IS NULL");
+  if (o.action === 'purge') await run(db, "DELETE FROM notifications WHERE read_at IS NOT NULL AND read_at < datetime('now','-30 days')");
+  return Astro.redirect('/admin/notifications');
+}
+const filter = Astro.url.searchParams.get('f') === 'unread';
+const rows = await all<any>(db, `SELECT * FROM notifications ${filter ? 'WHERE read_at IS NULL' : ''} ORDER BY id DESC LIMIT 100`);
+const ICON: Record<string, string> = { booking: 'Đơn mới', partner: 'Đối tác', application: 'Hồ sơ đối tác', system: 'Hệ thống' };
+---
+<AdminLayout title="Thông báo" mode="home" crumbs={['Thông báo']}>
+  <div class="flex flex-wrap gap-2 mb-4"><a class={`btn sm ${!filter ? 'btn-brand' : 'btn-outline'}`} href="?">Tất cả</a><a class={`btn sm ${filter ? 'btn-brand' : 'btn-outline'}`} href="?f=unread">Chưa đọc</a>
+    <form method="post" class="ml-auto flex gap-2"><button name="action" value="read_all" class="btn btn-outline sm">Đánh dấu đã đọc tất cả</button><button name="action" value="purge" class="btn sm text-slate-600">Xóa thông báo đã đọc quá 30 ngày</button></form></div>
+  <div class="card divide-y divide-slate-100">
+    {rows.map((n) => (
+      <div class={`p-4 flex flex-wrap items-start gap-3 ${n.read_at ? 'opacity-60' : ''}`}>
+        <span class="chip chip-info">{ICON[n.type] ?? n.type}</span>
+        <div class="flex-1 min-w-48"><p class="font-semibold">{n.href ? <a class="text-brand hover:underline" href={n.href}>{n.title}</a> : n.title}</p>{n.body && <p class="text-sm text-slate-600">{n.body}</p>}<p class="text-xs text-slate-400 mt-1">{fmtDate(n.created_at)}</p></div>
+        {!n.read_at && <form method="post"><input type="hidden" name="id" value={n.id} /><button name="action" value="read" class="btn btn-outline sm">Đã đọc</button></form>}
+      </div>
+    ))}
+    {rows.length === 0 && <p class="p-10 text-center text-slate-500">Không có thông báo.</p>}
+  </div>
+</AdminLayout>

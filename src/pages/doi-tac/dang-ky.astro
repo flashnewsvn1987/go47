@@ -1,0 +1,138 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import AuthScreen from '../../components/portal/AuthScreen.astro';
+import { getPartnerPortal, FIELD_DEFS, SERVICE_NAMES, PTYPES, type PType } from '../../lib/portal';
+import { getApplication, getDocs, editable, parseJson } from '../../lib/application';
+import { googleReady } from '../../lib/google';
+export const prerender = false;
+
+const env = Astro.locals.runtime.env, db = env.DB;
+const portal = await getPartnerPortal(db);
+const qType = Astro.url.searchParams.get('type');
+const here = '/doi-tac/dang-ky' + (qType ? `?type=${encodeURIComponent(qType)}` : '');
+const me = Astro.locals.account;
+
+if (!me) {
+  Astro.response.headers.set('Cache-Control', 'private, no-store');
+}
+const app = me ? await getApplication(db, me.id) : null;
+if (app && !editable(app)) return Astro.redirect('/doi-tac/ho-so');
+
+const types = portal.types.filter((t) => t.enabled);
+const saved = parseJson<Record<string, string>>(app?.data, {});
+const savedServices = parseJson<string[]>(app?.services, []);
+const initType: PType | '' = (app?.type as PType) || (PTYPES.includes(qType as PType) && types.some((t) => t.code === qType) ? (qType as PType) : '');
+const docs = app && me ? await getDocs(db, app.id) : [];
+const fields = FIELD_DEFS.filter((f) => portal.fields[f.key].enabled);
+const val = (k: string) => saved[k] ?? (k === 'fullName' ? me?.name : k === 'contactPhone' && me?.phoneVerified ? me.phone : '') ?? '';
+const groups = (step: 'info' | 'vehicle') => {
+  const out: { name: string; items: typeof fields }[] = [];
+  for (const f of fields.filter((x) => x.step === step)) {
+    const g = f.group ?? 'Khác';
+    (out.find((o) => o.name === g) ?? out[out.push({ name: g, items: [] }) - 1]).items.push(f);
+  }
+  return out;
+};
+const docGroups: [string, string][] = [['person', 'Giấy tờ cá nhân'], ['vehicle', 'Giấy tờ phương tiện'], ['business', 'Giấy tờ doanh nghiệp']];
+const fieldsJson = JSON.stringify(Object.fromEntries(fields.map((f) => [f.key, f.label]))).replace(/</g, '\\u003c');
+const docsJson = JSON.stringify(docs.map((d) => ({ id: d.id, type: d.doc_type, name: d.filename, status: d.status, note: d.note }))).replace(/</g, '\\u003c');
+const labelsJson = JSON.stringify({ types: Object.fromEntries(types.map((t) => [t.code, t.label])), docs: Object.fromEntries(portal.documents.map((d) => [d.code, d.label])), services: SERVICE_NAMES }).replace(/</g, '\\u003c');
+const stepNames = ['Loại hình', 'Thông tin', 'Phương tiện', 'Giấy tờ', 'Xác nhận'];
+---
+<PublicLayout title="Đăng ký đối tác" noindex>
+{!me ? (
+  <AuthScreen mode="login" next={here} methods={portal.methods} googleReady={googleReady(env)}
+    title="Đăng ký đối tác GO47" subtitle="Tạo tài khoản hoặc đăng nhập để bắt đầu khai báo hồ sơ. Hồ sơ được lưu sau mỗi bước."
+    sideTitle={portal.landing.heroTitle} sideBullets={portal.landing.benefits.map((b) => b.title).slice(0, 4)}
+    termsText="Bằng việc tiếp tục, bạn đồng ý để GO47 xử lý thông tin và giấy tờ bạn cung cấp cho mục đích xét duyệt đối tác." error={Astro.url.searchParams.get('error')} />
+) : (
+  <div class="bg-slate-50 py-6 md:py-10"><div class="container-go max-w-3xl">
+    <a href="/doi-tac" class="text-sm text-brand font-semibold">← Về trang đối tác</a>
+    <h1 class="mt-2 text-2xl md:text-3xl font-extrabold">Đăng ký đối tác</h1>
+
+    {app?.status === 'need_info' && (
+      <div class="mt-4 rounded-2xl border border-amber-300 bg-amber-50 p-4"><p class="font-bold">{portal.review.needInfoMessage}</p>{app.review_note && <p class="mt-1 text-sm whitespace-pre-line">{app.review_note}</p>}</div>
+    )}
+
+    <div class="mt-5"><div class="stepper" aria-hidden="true">{stepNames.map(() => <i></i>)}</div>
+      <p class="mt-2 text-sm font-semibold text-slate-600" id="wiz-title" aria-live="polite"></p></div>
+
+    <form id="wiz" class="mt-4 grid gap-5" novalidate data-start={app ? '1' : '0'} data-has-app={app ? '1' : '0'} data-init-type={initType}>
+      <section data-step class="card p-5 md:p-6 grid gap-5">
+        <div><h2 class="font-extrabold text-lg">Bạn tham gia với vai trò nào?</h2>
+          <div class="mt-3 grid gap-3">
+            {types.map((t) => <label class="choice"><input type="radio" name="type" value={t.code} checked={initType === t.code} class="mr-2" /><strong>{t.label}</strong><span class="block text-sm text-slate-600 ml-6">{t.description}</span></label>)}
+          </div></div>
+        <div><h2 class="font-extrabold text-lg">Bạn muốn tham gia dịch vụ nào?</h2><p class="text-sm text-slate-500">Có thể chọn nhiều dịch vụ.</p>
+          <div class="mt-3 grid gap-2 sm:grid-cols-3">
+            {portal.services.filter((s) => s.enabled).map((s) => <label class="choice !p-3"><input type="checkbox" name="svc" value={s.code} checked={savedServices.includes(s.code)} class="mr-2" />{SERVICE_NAMES[s.code]}</label>)}
+          </div></div>
+      </section>
+
+      <section data-step hidden class="card p-5 md:p-6 grid gap-6">
+        {groups('info').map((g) => (
+          <fieldset data-group class="grid gap-4"><legend class="font-extrabold text-lg mb-1">{g.name}</legend>
+            <div class="grid gap-4 sm:grid-cols-2">
+              {g.items.map((f) => (
+                <div data-field data-key={f.key} data-applies={f.applies.join(' ')} data-required={portal.fields[f.key].required ? '1' : '0'} data-input={f.input}>
+                  <label class="label" for={`w-${f.key}`}>{f.label}{portal.fields[f.key].required && <span class="text-accent"> *</span>}</label>
+                  {f.input === 'select'
+                    ? <select class="input" id={`w-${f.key}`} name={f.key}><option value="">Chọn…</option>{f.options!.map((o) => <option value={o} selected={val(f.key) === o}>{o}</option>)}</select>
+                    : <input class="input" id={`w-${f.key}`} name={f.key} type={f.input === 'date' ? 'date' : f.input === 'tel' ? 'tel' : 'text'} inputmode={f.input === 'number' ? 'numeric' : f.input === 'tel' ? 'tel' : undefined} maxlength={f.input === 'date' ? undefined : f.max} placeholder={f.placeholder} value={val(f.key)} />}
+                </div>
+              ))}
+            </div></fieldset>
+        ))}
+      </section>
+
+      <section data-step hidden class="card p-5 md:p-6 grid gap-6">
+        <label data-own class="choice"><input type="checkbox" name="ownVehicle" checked={saved.ownVehicle !== '0'} class="mr-2" /><strong>Tôi có phương tiện riêng để chạy</strong><span class="block text-sm text-slate-600 ml-6">Bỏ chọn nếu bạn lái xe của chủ xe khác.</span></label>
+        {groups('vehicle').map((g) => (
+          <fieldset data-group class="grid gap-4"><legend class="font-extrabold text-lg mb-1">{g.name}</legend>
+            <div class="grid gap-4 sm:grid-cols-2">
+              {g.items.map((f) => (
+                <div data-field data-vehicle data-key={f.key} data-applies={f.applies.join(' ')} data-required={portal.fields[f.key].required ? '1' : '0'} data-input={f.input}>
+                  <label class="label" for={`w-${f.key}`}>{f.label}{portal.fields[f.key].required && <span class="text-accent"> *</span>}</label>
+                  {f.input === 'select'
+                    ? <select class="input" id={`w-${f.key}`} name={f.key}><option value="">Chọn…</option>{f.options!.map((o) => <option value={o} selected={val(f.key) === o}>{o}</option>)}</select>
+                    : <input class="input" id={`w-${f.key}`} name={f.key} type="text" inputmode={f.input === 'number' ? 'numeric' : undefined} maxlength={f.max} placeholder={f.placeholder} value={val(f.key)} />}
+                </div>
+              ))}
+            </div></fieldset>
+        ))}
+      </section>
+
+      <section data-step hidden class="card p-5 md:p-6 grid gap-6">
+        <p class="text-sm text-slate-600">Chụp rõ nét, đủ bốn góc, không bị lóa. Nhận ảnh JPG, PNG, WebP hoặc PDF, tối đa 8 MB mỗi tệp.</p>
+        {docGroups.map(([grp, title]) => portal.documents.some((d) => d.enabled && d.group === grp) && (
+          <div data-docgroup={grp} class="grid gap-3"><h2 class="font-extrabold text-lg">{title}</h2>
+            {portal.documents.filter((d) => d.enabled && d.group === grp).map((d) => (
+              <div data-doc={d.code} data-applies={d.applies.join(' ')} data-docgrp={d.group} data-required={d.required ? '1' : '0'} class="rounded-xl border border-slate-200 p-4">
+                <div class="flex flex-wrap items-start justify-between gap-2"><div><p class="font-bold">{d.label}{d.required ? <span class="text-accent"> *</span> : <span class="text-slate-400 font-normal text-sm"> (không bắt buộc)</span>}</p>{d.hint && <p class="text-sm text-slate-500">{d.hint}</p>}</div>
+                  <label class="btn btn-outline !min-h-10 cursor-pointer">Chọn tệp<input type="file" class="sr-only" accept="image/jpeg,image/png,image/webp,application/pdf" multiple data-file /></label></div>
+                <ul class="mt-3 grid gap-2" data-list></ul><p class="text-sm text-red-600 font-semibold min-h-4" data-doc-err></p>
+              </div>
+            ))}
+          </div>
+        ))}
+      </section>
+
+      <section data-step hidden class="card p-5 md:p-6 grid gap-4">
+        <h2 class="font-extrabold text-lg">Kiểm tra lại thông tin</h2>
+        <div id="review" class="grid gap-3 text-sm"></div>
+        <label class="flex gap-2 items-start text-sm"><input type="checkbox" id="confirm" class="mt-1 accent-[var(--c-brand)]" /><span>Tôi cam đoan thông tin và giấy tờ cung cấp là chính xác, và đồng ý để GO47 xử lý chúng cho mục đích xét duyệt đối tác.</span></label>
+      </section>
+
+      <p id="wiz-err" role="alert" class="text-red-600 font-semibold min-h-5"></p>
+      <div class="flex gap-3 justify-between sticky bottom-0 bg-slate-50/95 backdrop-blur py-3">
+        <button type="button" id="wiz-back" class="btn btn-outline" hidden>Quay lại</button>
+        <button type="button" id="wiz-next" class="btn btn-accent ml-auto">Tiếp tục</button>
+      </div>
+    </form>
+    <script type="application/json" id="wiz-fields" set:html={fieldsJson}></script>
+    <script type="application/json" id="wiz-docs" set:html={docsJson}></script>
+    <script type="application/json" id="wiz-labels" set:html={labelsJson}></script>
+  </div></div>
+)}
+</PublicLayout>
+<script>import '../../scripts/wizard';</script>

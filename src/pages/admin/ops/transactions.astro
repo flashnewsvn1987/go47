@@ -1,0 +1,89 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, first, run, vnd } from '../../../lib/db';
+import { can } from '../../../lib/auth';
+import { need, body, log, fmtDate } from '../../../lib/admin';
+import { parseRange, RANGES } from '../../../lib/range';
+export const prerender = false;
+const d = need(Astro, 'ops.transactions.view'); if (d) return d;
+const db = Astro.locals.runtime.env.DB, canManage = can(Astro.locals.user, 'ops.transactions.manage');
+const TYPE: Record<string, string> = { payment: 'Thu tiền', refund: 'Hoàn tiền', payout: 'Chi trả tài xế', fee: 'Phí' };
+const STATUS: Record<string, string> = { pending: 'Chờ', paid: 'Đã thanh toán', failed: 'Thất bại', cancelled: 'Đã hủy' };
+const METHOD: Record<string, string> = { cash: 'Tiền mặt', bank: 'Chuyển khoản', momo: 'MoMo', zalopay: 'ZaloPay', other: 'Khác' };
+let error = '';
+if (Astro.request.method === 'POST') {
+  const m = need(Astro, 'ops.transactions.manage'); if (m) return m;
+  const { o } = await body(Astro.request);
+  if (o.action === 'create') {
+    const amount = Math.round(Number(o.amount));
+    const booking = o.booking_code ? await first<any>(db, 'SELECT id FROM bookings WHERE code=?', o.booking_code.toUpperCase()) : null;
+    if (!(amount > 0) || amount > 10000000000) error = 'Số tiền phải là số dương hợp lệ.';
+    else if (!TYPE[o.type]) error = 'Chọn loại giao dịch.';
+    else if (o.booking_code && !booking) error = 'Không tìm thấy mã đơn này.';
+    else if (o.type === 'refund' && !booking) error = 'Hoàn tiền phải gắn với một mã đơn.';
+    else {
+      const r = await run(db, 'INSERT INTO transactions (booking_id,type,amount,method,status,note,reference,created_by) VALUES (?,?,?,?,?,?,?,?)',
+        booking?.id ?? null, o.type, amount, METHOD[o.method] ? o.method : 'cash', STATUS[o.status] ? o.status : 'pending', o.note?.slice(0, 200) || null, o.reference?.slice(0, 60) || null, Astro.locals.user!.id);
+      await log(Astro, 'ops', 'transaction.create', 'transaction', r.meta.last_row_id, `${o.type} ${amount}`);
+    }
+  } else if (o.action === 'status' && Number(o.id) && STATUS[o.status]) {
+    const t = await first<any>(db, 'SELECT status FROM transactions WHERE id=?', Number(o.id));
+    if (t && t.status === 'pending') { await run(db, 'UPDATE transactions SET status=? WHERE id=?', o.status, Number(o.id)); await log(Astro, 'ops', 'transaction.status', 'transaction', Number(o.id), o.status); }
+    else error = 'Chỉ đổi được trạng thái của giao dịch đang chờ. Giao dịch đã chốt không sửa để đảm bảo đối soát.';
+  }
+  if (!error) return Astro.redirect('/admin/ops/transactions?ok=1');
+}
+const range = parseRange(Astro.url.searchParams);
+const ty = Astro.url.searchParams.get('type') ?? '', st = Astro.url.searchParams.get('status') ?? '', q = Astro.url.searchParams.get('q')?.trim() ?? '';
+const page = Math.max(1, Number(Astro.url.searchParams.get('page')) || 1), per = 25;
+const where = ['x.created_at>=?', 'x.created_at<?'], args: unknown[] = [range.f, range.t];
+if (TYPE[ty]) { where.push('x.type=?'); args.push(ty); }
+if (STATUS[st]) { where.push('x.status=?'); args.push(st); }
+if (q) { where.push('(b.code LIKE ? OR x.reference LIKE ?)'); args.push(`%${q}%`, `%${q}%`); }
+const [rows, sum] = await Promise.all([
+  all<any>(db, `SELECT x.*,b.code bcode FROM transactions x LEFT JOIN bookings b ON b.id=x.booking_id WHERE ${where.join(' AND ')} ORDER BY x.id DESC LIMIT ? OFFSET ?`, ...args, per + 1, (page - 1) * per),
+  first<any>(db, `SELECT COALESCE(SUM(CASE WHEN x.type='payment' AND x.status='paid' THEN x.amount END),0) rev, COALESCE(SUM(CASE WHEN x.type='refund' AND x.status='paid' THEN x.amount END),0) refunds,
+    COALESCE(SUM(CASE WHEN x.type='payout' AND x.status='paid' THEN x.amount END),0) payouts, SUM(x.status='pending') pending FROM transactions x LEFT JOIN bookings b ON b.id=x.booking_id WHERE ${where.join(' AND ')}`, ...args),
+]);
+const more = rows.length > per, list = rows.slice(0, per);
+const qs = (o: Record<string, string | number>) => '?' + new URLSearchParams({ range: range.key, ...(range.key === 'custom' ? { from: Astro.url.searchParams.get('from') ?? '', to: Astro.url.searchParams.get('to') ?? '' } : {}), ...(ty ? { type: ty } : {}), ...(st ? { status: st } : {}), ...(q ? { q } : {}), ...o }).toString();
+const cards = [['Thu (đã thanh toán)', vnd(sum?.rev ?? 0)], ['Hoàn tiền', vnd(sum?.refunds ?? 0)], ['Thực thu', vnd((sum?.rev ?? 0) - (sum?.refunds ?? 0))], ['Chi trả tài xế', vnd(sum?.payouts ?? 0)], ['Đang chờ xử lý', sum?.pending ?? 0]];
+---
+<AdminLayout title="Giao dịch" mode="ops" crumbs={['Vận hành', 'Giao dịch']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật giao dịch.' : undefined}>
+  {error && <p role="alert" class="mb-4 rounded-xl bg-red-50 border border-red-200 text-red-800 px-4 py-3 font-semibold">{error}</p>}
+  <div class="grid gap-3 grid-cols-2 lg:grid-cols-5 mb-5">{cards.map((c) => <div class="card p-4"><p class="text-xl font-extrabold">{c[1]}</p><p class="text-sm text-slate-600 mt-1">{c[0]}</p></div>)}</div>
+  <form class="flex flex-wrap items-end gap-2 mb-4">
+    <div><label class="label" for="range">Kỳ</label><select class="input !min-h-10" id="range" name="range">{[...RANGES, ['custom', 'Tùy chọn']].map(([k, l]) => <option value={k} selected={k === range.key}>{l}</option>)}</select></div>
+    <div><label class="label" for="from">Từ</label><input class="input !min-h-10" id="from" type="date" name="from" value={Astro.url.searchParams.get('from') ?? ''} /></div>
+    <div><label class="label" for="to">Đến</label><input class="input !min-h-10" id="to" type="date" name="to" value={Astro.url.searchParams.get('to') ?? ''} /></div>
+    <div><label class="label" for="type">Loại</label><select class="input !min-h-10" id="type" name="type"><option value="">Tất cả</option>{Object.entries(TYPE).map(([k, l]) => <option value={k} selected={k === ty}>{l}</option>)}</select></div>
+    <div><label class="label" for="status">Trạng thái</label><select class="input !min-h-10" id="status" name="status"><option value="">Tất cả</option>{Object.entries(STATUS).map(([k, l]) => <option value={k} selected={k === st}>{l}</option>)}</select></div>
+    <div><label class="label" for="q">Mã đơn / tham chiếu</label><input class="input !min-h-10" id="q" name="q" value={q} /></div>
+    <button class="btn btn-outline sm">Lọc</button>
+    {can(Astro.locals.user, 'ops.reports.view') && <a class="btn btn-outline sm ml-auto" href={`/admin/ops/export?report=transactions&range=${range.key}${range.key === 'custom' ? `&from=${Astro.url.searchParams.get('from') ?? ''}&to=${Astro.url.searchParams.get('to') ?? ''}` : ''}`}>Xuất CSV</a>}
+  </form>
+  <div class="grid gap-5 xl:grid-cols-[1fr_340px] items-start">
+    <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Thời gian</th><th>Đơn</th><th>Loại</th><th class="text-right">Số tiền</th><th>Phương thức</th><th>Trạng thái</th><th></th></tr></thead><tbody>
+      {list.map((x) => (
+        <tr><td>{fmtDate(x.created_at)}</td><td>{x.bcode ?? '—'}</td><td>{TYPE[x.type]}{x.reference && <div class="text-xs text-slate-500">#{x.reference}</div>}{x.note && <div class="text-xs text-slate-500">{x.note}</div>}</td>
+          <td class="text-right tabular-nums font-semibold">{x.type === 'refund' || x.type === 'payout' ? '−' : ''}{vnd(x.amount)}</td><td>{METHOD[x.method] ?? x.method ?? '—'}</td>
+          <td><span class={`badge ${x.status === 'paid' ? 'b-completed' : x.status === 'pending' ? 'b-pending' : 'b-cancelled'}`}>{STATUS[x.status]}</span></td>
+          <td class="whitespace-nowrap">{canManage && x.status === 'pending' && <form method="post" class="inline"><input type="hidden" name="action" value="status" /><input type="hidden" name="id" value={x.id} />
+            <button name="status" value="paid" class="btn btn-brand sm">Đã thu</button> <button name="status" value="failed" class="btn sm text-red-600">Thất bại</button></form>}</td></tr>
+      ))}
+      {list.length === 0 && <tr><td colspan="7" class="text-center py-10 text-slate-500">Chưa có giao dịch trong khoảng này. Giao dịch thu tiền mặt tự tạo khi đơn hoàn tất.</td></tr>}
+    </tbody></table></div>
+    {canManage && (
+      <form method="post" class="card p-5 grid gap-3"><h2 class="font-bold">Ghi nhận giao dịch</h2><input type="hidden" name="action" value="create" />
+        <div><label class="label" for="t-type">Loại</label><select class="input" id="t-type" name="type">{Object.entries(TYPE).map(([k, l]) => <option value={k}>{l}</option>)}</select></div>
+        <div><label class="label" for="t-code">Mã đơn (bắt buộc với hoàn tiền)</label><input class="input" id="t-code" name="booking_code" /></div>
+        <div><label class="label" for="t-amount">Số tiền (đ)</label><input class="input" id="t-amount" name="amount" type="number" min="1" step="1" required /></div>
+        <div class="grid grid-cols-2 gap-2"><div><label class="label" for="t-method">Phương thức</label><select class="input" id="t-method" name="method">{Object.entries(METHOD).map(([k, l]) => <option value={k}>{l}</option>)}</select></div>
+          <div><label class="label" for="t-status">Trạng thái</label><select class="input" id="t-status" name="status"><option value="paid">Đã thanh toán</option><option value="pending">Chờ</option></select></div></div>
+        <div><label class="label" for="t-ref">Mã tham chiếu ngân hàng</label><input class="input" id="t-ref" name="reference" maxlength="60" /></div>
+        <div><label class="label" for="t-note">Ghi chú</label><input class="input" id="t-note" name="note" maxlength="200" /></div>
+        <button class="btn btn-brand">Ghi nhận</button></form>
+    )}
+  </div>
+  <div class="mt-4 flex gap-2">{page > 1 && <a class="btn btn-outline sm" href={qs({ page: page - 1 })}>Trang trước</a>}{more && <a class="btn btn-outline sm" href={qs({ page: page + 1 })}>Trang sau</a>}</div>
+</AdminLayout>

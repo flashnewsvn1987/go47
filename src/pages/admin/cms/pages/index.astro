@@ -1,0 +1,24 @@
+---
+import AdminLayout from '../../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../../lib/db';
+import { need, body, log, fmtDate } from '../../../../lib/admin';
+export const prerender = false;
+const d = need(Astro, 'cms.pages.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request); const id = Number(o.id);
+  if (id && o.action === 'delete') { await run(db, 'DELETE FROM pages WHERE id=?', id); await log(Astro, 'cms', 'page.delete', 'page', id); }
+  return Astro.redirect('/admin/cms/pages?ok=1');
+}
+const rows = await all<any>(db, 'SELECT id,title,slug,status,updated_at FROM pages ORDER BY updated_at DESC');
+---
+<AdminLayout title="Trang" mode="cms" crumbs={['Website', 'Trang']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật.' : undefined}>
+  <p class="mb-4 text-slate-600 max-w-2xl">Trang có slug <code>gioi-thieu</code> sẽ thay nội dung trang Giới thiệu. Các trang khác hiển thị tại <code>/p/slug</code>.</p>
+  <a class="btn btn-brand sm mb-4" href="/admin/cms/pages/edit">Tạo trang mới</a>
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Tiêu đề</th><th>Trạng thái</th><th>Cập nhật</th><th></th></tr></thead><tbody>
+    {rows.map((p) => <tr><td><a class="font-semibold text-brand" href={`/admin/cms/pages/edit?id=${p.id}`}>{p.title}</a><br /><span class="text-xs text-slate-500">{p.slug}</span></td>
+      <td><span class={`badge b-${p.status}`}>{p.status === 'published' ? 'Đã đăng' : 'Nháp'}</span></td><td>{fmtDate(p.updated_at)}</td>
+      <td><form method="post" data-confirm="Xóa trang này?"><input type="hidden" name="id" value={p.id} /><button name="action" value="delete" class="btn sm text-red-600">Xóa</button></form></td></tr>)}
+    {rows.length === 0 && <tr><td colspan="4" class="text-center py-10 text-slate-500">Chưa có trang nào.</td></tr>}
+  </tbody></table></div>
+</AdminLayout>

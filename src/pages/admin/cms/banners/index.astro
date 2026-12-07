@@ -1,0 +1,31 @@
+---
+import AdminLayout from '../../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../../lib/db';
+import { need, body, log, fmtDate } from '../../../../lib/admin';
+import { BANNER_POSITIONS } from '../../../../lib/banners';
+export const prerender = false;
+const d = need(Astro, 'cms.banners.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request); const id = Number(o.id);
+  if (id && o.action === 'toggle') { await run(db, 'UPDATE banners SET enabled=1-enabled WHERE id=?', id); await log(Astro, 'cms', 'banner.toggle', 'banner', id); }
+  if (id && o.action === 'delete') { await run(db, 'DELETE FROM banners WHERE id=?', id); await log(Astro, 'cms', 'banner.delete', 'banner', id); }
+  return Astro.redirect('/admin/cms/banners?ok=1');
+}
+const rows = await all<any>(db, `SELECT *,(enabled=1 AND (starts_at IS NULL OR starts_at<=datetime('now')) AND (ends_at IS NULL OR ends_at>=datetime('now'))) AS live FROM banners ORDER BY position,sort_order,id`);
+const state = (b: any) => !b.enabled ? ['Đã tắt', 'b-draft'] : b.live ? ['Đang hiển thị', 'b-published'] : b.starts_at && b.starts_at > new Date().toISOString().replace('T', ' ') ? ['Chưa tới ngày', 'b-pending'] : ['Hết hạn', 'b-cancelled'];
+---
+<AdminLayout title="Banner" mode="cms" crumbs={['Website', 'Banner']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật banner.' : undefined}>
+  <div class="flex flex-wrap items-center gap-3 mb-4"><p class="text-slate-600 max-w-2xl">Banner có ảnh riêng cho máy tính và điện thoại, nút kêu gọi hành động, vị trí hiển thị và lịch tự bật/tắt.</p><a class="btn btn-brand sm ml-auto" href="/admin/cms/banners/edit">Thêm banner</a></div>
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Banner</th><th>Vị trí</th><th>Lịch hiển thị</th><th>Trạng thái</th><th></th></tr></thead><tbody>
+    {rows.map((b) => { const st = state(b); return (
+      <tr><td class="flex gap-3 items-center">{b.image_desktop ? <img src={b.image_desktop} alt="" class="w-24 h-14 object-cover rounded-lg border" /> : <span class="w-24 h-14 grid place-items-center rounded-lg bg-slate-100 text-xs text-slate-500">Chỉ chữ</span>}
+        <a class="font-semibold text-brand" href={`/admin/cms/banners/edit?id=${b.id}`}>{b.title}</a></td>
+        <td>{BANNER_POSITIONS[b.position] ?? b.position}</td>
+        <td class="text-sm">{b.starts_at ? fmtDate(b.starts_at) : 'Ngay'} → {b.ends_at ? fmtDate(b.ends_at) : 'không giới hạn'}</td>
+        <td><span class={`badge ${st[1]}`}>{st[0]}</span></td>
+        <td class="whitespace-nowrap"><form method="post" class="inline"><input type="hidden" name="id" value={b.id} /><button name="action" value="toggle" class="btn btn-outline sm">{b.enabled ? 'Tắt' : 'Bật'}</button></form>
+          <form method="post" class="inline" data-confirm="Xóa banner này?"><input type="hidden" name="id" value={b.id} /><button name="action" value="delete" class="btn sm text-red-600">Xóa</button></form></td></tr>); })}
+    {rows.length === 0 && <tr><td colspan="5" class="text-center py-10 text-slate-500">Chưa có banner. Bấm “Thêm banner” để tạo banner đầu tiên.</td></tr>}
+  </tbody></table></div>
+</AdminLayout>

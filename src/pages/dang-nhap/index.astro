@@ -1,0 +1,18 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import AuthScreen from '../../components/portal/AuthScreen.astro';
+import { getCustomerPortal } from '../../lib/portal';
+import { googleReady } from '../../lib/google';
+import { safeNext } from '../../lib/account';
+export const prerender = false;
+const next = safeNext(Astro.url.searchParams.get('next'), '/tai-khoan');
+if (Astro.locals.account) return Astro.redirect(next);
+const env = Astro.locals.runtime.env;
+const p = (await getCustomerPortal(env.DB)).auth;
+const q = next !== '/tai-khoan' ? `?next=${encodeURIComponent(next)}` : '';
+---
+<PublicLayout title="Đăng nhập" noindex>
+  <AuthScreen mode="login" next={next} methods={p.methods} googleReady={googleReady(env)} title={p.loginTitle} subtitle={p.loginSubtitle}
+    sideTitle={p.sideTitle} sideBullets={p.sideBullets} termsText={p.termsText} termsHref={p.termsHref}
+    switchHref={`/dang-ky${q}`} switchLabel="Chưa có tài khoản?" error={Astro.url.searchParams.get('error')} />
+</PublicLayout>

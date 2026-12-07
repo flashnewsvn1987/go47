@@ -1,0 +1,29 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, run } from '../../../lib/db';
+import { can } from '../../../lib/auth';
+import { need, body, log, fmtDate } from '../../../lib/admin';
+export const prerender = false;
+const d = need(Astro, 'ops.customers.view'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+if (Astro.request.method === 'POST') {
+  const m = need(Astro, 'ops.bookings.manage'); if (m) return m;
+  const { o } = await body(Astro.request);
+  if (['active', 'blocked'].includes(o.status)) { await run(db, 'UPDATE customers SET status=? WHERE id=?', o.status, Number(o.id)); await log(Astro, 'ops', 'customer.status', 'customer', o.id, o.status); }
+  return Astro.redirect('/admin/ops/customers?ok=1');
+}
+const q = Astro.url.searchParams.get('q')?.trim() ?? '';
+const rows = await all<any>(db, `SELECT c.*,(SELECT COUNT(*) FROM bookings b WHERE b.customer_id=c.id) orders,
+  (SELECT COUNT(*) FROM bookings b WHERE b.customer_id=c.id AND b.service_code='delivery') deliveries FROM customers c
+  WHERE (?1='' OR c.name LIKE '%'||?1||'%' OR c.phone LIKE '%'||?1||'%') ORDER BY c.id DESC LIMIT 100`, q);
+const manage = can(Astro.locals.user, 'ops.bookings.manage');
+---
+<AdminLayout title="Khách hàng" mode="ops" crumbs={['Vận hành', 'Khách hàng']} notice={Astro.url.searchParams.get('ok') ? 'Đã cập nhật.' : undefined}>
+  <form class="flex gap-2 mb-4"><input class="input !min-h-10 max-w-72" name="q" value={q} placeholder="Tìm tên hoặc số điện thoại…" /><button class="btn btn-outline sm">Tìm</button></form>
+  <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Khách hàng</th><th>Điện thoại</th><th>Đơn</th><th>Giao hàng</th><th>Trạng thái</th><th>Tham gia</th><th></th></tr></thead><tbody>
+    {rows.map((c) => <tr><td class="font-semibold">{c.name}</td><td>{c.phone}</td><td><a class="text-brand" href={`/admin/ops/bookings?q=${c.phone}`}>{c.orders}</a></td><td>{c.deliveries}</td>
+      <td><span class={`badge b-${c.status}`}>{c.status === 'active' ? 'Hoạt động' : 'Đã chặn'}</span></td><td>{fmtDate(c.created_at)}</td>
+      <td>{manage && <form method="post" data-confirm={c.status === 'active' ? 'Chặn khách hàng này?' : undefined}><input type="hidden" name="id" value={c.id} /><button name="status" value={c.status === 'active' ? 'blocked' : 'active'} class="btn btn-outline sm">{c.status === 'active' ? 'Chặn' : 'Bỏ chặn'}</button></form>}</td></tr>)}
+    {rows.length === 0 && <tr><td colspan="7" class="text-center py-10 text-slate-500">Chưa có khách hàng. Khách sẽ xuất hiện khi có đơn đầu tiên.</td></tr>}
+  </tbody></table></div>
+</AdminLayout>

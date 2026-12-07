@@ -1,0 +1,65 @@
+---
+import AdminLayout from '../../../../layouts/AdminLayout.astro';
+import { all, first, run } from '../../../../lib/db';
+import { need, body, log } from '../../../../lib/admin';
+import { BANNER_POSITIONS } from '../../../../lib/banners';
+import { vnLocalToUtc, utcToVnLocal, isHttpsOrMedia } from '../../../../lib/cms';
+import { okUrl } from '../../../../lib/seo';
+export const prerender = false;
+const d = need(Astro, 'cms.banners.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB;
+const id = Number(Astro.url.searchParams.get('id')) || 0;
+let error = '', draft: Record<string, string> | null = null;
+if (Astro.request.method === 'POST') {
+  const { o } = await body(Astro.request);
+  const start = o.starts_at ? vnLocalToUtc(o.starts_at) : null, end = o.ends_at ? vnLocalToUtc(o.ends_at) : null;
+  const pos = o.position in BANNER_POSITIONS ? o.position : 'home-promo';
+  if (!o.title) error = 'Vui lòng nhập tiêu đề banner.';
+  else if ((o.starts_at && !start) || (o.ends_at && !end)) error = 'Ngày giờ chưa hợp lệ.';
+  else if (start && end && end <= start) error = 'Thời điểm kết thúc phải sau thời điểm bắt đầu.';
+  else if ((o.image_desktop && !isHttpsOrMedia(o.image_desktop)) || (o.image_mobile && !isHttpsOrMedia(o.image_mobile))) error = 'Ảnh phải là /media/… hoặc https://…';
+  else if (o.cta_href && !okUrl(o.cta_href)) error = 'Liên kết nút phải bắt đầu bằng / hoặc https://';
+  else if (o.cta_label && !o.cta_href) error = 'Nút cần có liên kết.';
+  else {
+    const a = [o.title.slice(0, 120), o.subtitle?.slice(0, 200) || null, pos, o.image_desktop || null, o.image_mobile || null, o.alt?.slice(0, 200) || null,
+      o.cta_label?.slice(0, 40) || null, o.cta_href || null, start, end, o.enabled ? 1 : 0, Number(o.sort_order) || 0] as const;
+    if (id) await run(db, 'UPDATE banners SET title=?,subtitle=?,position=?,image_desktop=?,image_mobile=?,alt=?,cta_label=?,cta_href=?,starts_at=?,ends_at=?,enabled=?,sort_order=? WHERE id=?', ...a, id);
+    else await run(db, 'INSERT INTO banners (title,subtitle,position,image_desktop,image_mobile,alt,cta_label,cta_href,starts_at,ends_at,enabled,sort_order) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', ...a);
+    await log(Astro, 'cms', id ? 'banner.update' : 'banner.create', 'banner', id || o.title);
+    return Astro.redirect('/admin/cms/banners?ok=1');
+  }
+  draft = o;
+}
+const row = id ? await first<any>(db, 'SELECT * FROM banners WHERE id=?', id) : null;
+if (id && !row) return Astro.redirect('/admin/cms/banners');
+const v: any = draft ? { ...draft, enabled: draft.enabled ? 1 : 0 } : row ?? { enabled: 1, position: 'home-promo', sort_order: 0 };
+const imgs = await all<any>(db, "SELECT key,filename FROM media WHERE mime LIKE 'image/%' ORDER BY id DESC LIMIT 100");
+const sv = draft ? draft.starts_at : utcToVnLocal(v.starts_at), ev = draft ? draft.ends_at : utcToVnLocal(v.ends_at);
+---
+<AdminLayout title={id ? 'Sửa banner' : 'Banner mới'} mode="cms" crumbs={['Website', 'Banner', id ? 'Sửa' : 'Mới']}>
+  <form method="post" class="card p-5 grid gap-4 max-w-3xl">
+    {error && <p role="alert" class="text-red-600 font-semibold">{error}</p>}
+    <div class="grid gap-4 sm:grid-cols-2">
+      <div><label class="label" for="title">Tiêu đề</label><input class="input" id="title" name="title" required maxlength="120" value={v.title ?? ''} /></div>
+      <div><label class="label" for="subtitle">Dòng phụ</label><input class="input" id="subtitle" name="subtitle" maxlength="200" value={v.subtitle ?? ''} /></div>
+    </div>
+    <div><label class="label" for="position">Vị trí hiển thị</label><select class="input" id="position" name="position">{Object.entries(BANNER_POSITIONS).map(([k, l]) => <option value={k} selected={k === v.position}>{l}</option>)}</select></div>
+    <div class="grid gap-4 sm:grid-cols-2">
+      <div><label class="label" for="image_desktop">Ảnh máy tính (khuyên dùng 1600×600)</label><input class="input" id="image_desktop" name="image_desktop" list="imgs" value={v.image_desktop ?? ''} placeholder="/media/…" /></div>
+      <div><label class="label" for="image_mobile">Ảnh điện thoại (khuyên dùng 800×800)</label><input class="input" id="image_mobile" name="image_mobile" list="imgs" value={v.image_mobile ?? ''} placeholder="/media/…" /></div>
+    </div>
+    <datalist id="imgs">{imgs.map((m) => <option value={`/media/${m.key}`}>{m.filename}</option>)}</datalist>
+    <div><label class="label" for="alt">Mô tả ảnh (alt)</label><input class="input" id="alt" name="alt" maxlength="200" value={v.alt ?? ''} /></div>
+    <div class="grid gap-4 sm:grid-cols-2">
+      <div><label class="label" for="cta_label">Chữ trên nút</label><input class="input" id="cta_label" name="cta_label" maxlength="40" value={v.cta_label ?? ''} /></div>
+      <div><label class="label" for="cta_href">Liên kết</label><input class="input" id="cta_href" name="cta_href" value={v.cta_href ?? ''} placeholder="/dat-xe hoặc https://…" /></div>
+    </div>
+    <div class="grid gap-4 sm:grid-cols-3">
+      <div><label class="label" for="starts_at">Bắt đầu (giờ VN)</label><input class="input" id="starts_at" name="starts_at" type="datetime-local" value={sv ?? ''} /></div>
+      <div><label class="label" for="ends_at">Kết thúc (giờ VN)</label><input class="input" id="ends_at" name="ends_at" type="datetime-local" value={ev ?? ''} /></div>
+      <div><label class="label" for="sort_order">Thứ tự</label><input class="input" id="sort_order" name="sort_order" type="number" value={v.sort_order ?? 0} /></div>
+    </div>
+    <label class="flex items-center gap-2 font-semibold"><input type="checkbox" name="enabled" value="1" checked={!!v.enabled} class="w-5 h-5" /> Bật banner</label>
+    <div class="flex gap-2"><button class="btn btn-brand">Lưu banner</button><a class="btn btn-outline" href="/admin/cms/banners">Hủy</a></div>
+  </form>
+</AdminLayout>

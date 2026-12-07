@@ -1,0 +1,54 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all } from '../../../lib/db';
+import { need } from '../../../lib/admin';
+import { log } from '../../../lib/admin';
+export const prerender = false;
+const d = need(Astro, 'system.roles.manage'); if (d) return d;
+const db = Astro.locals.runtime.env.DB, me = Astro.locals.user!;
+const iAmSuper = me.roles.includes('SUPER_ADMIN');
+let msg = '', err = '';
+const [roles, perms] = await Promise.all([all<any>(db, 'SELECT id,code,name FROM roles ORDER BY id'), all<any>(db, 'SELECT id,code,description FROM permissions ORDER BY code')]);
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData(); const rid = Number(fd.get('role_id'));
+  const role = roles.find((r) => r.id === rid);
+  if (!role) err = 'Không tìm thấy vai trò.';
+  else if (role.code === 'SUPER_ADMIN') err = 'Super Admin luôn có toàn bộ quyền, không chỉnh được.';
+  else {
+    // Quyền hệ thống (system.*) chỉ Super Admin mới cấp được → chống leo thang đặc quyền
+    const allowed = new Set(perms.filter((p) => iAmSuper || !p.code.startsWith('system.')).map((p) => p.id));
+    const wanted = fd.getAll('perm').map(Number).filter((id) => allowed.has(id));
+    const keep = (await all<any>(db, 'SELECT permission_id id FROM role_permissions rp WHERE role_id=?', rid)).map((r) => r.id).filter((id) => !allowed.has(id));   // giữ nguyên quyền người sửa không được phép đổi
+    const final = [...new Set([...wanted, ...keep])];
+    await db.batch([db.prepare('DELETE FROM role_permissions WHERE role_id=?').bind(rid), ...final.map((pid) => db.prepare('INSERT INTO role_permissions (role_id,permission_id) VALUES (?,?)').bind(rid, pid))]);
+    await log(Astro, 'system', 'role.update', 'role', rid, `${role.code}: ${final.length} quyền`);
+    msg = `Đã cập nhật quyền của vai trò “${role.name}”. Có hiệu lực ngay ở lần tải trang kế tiếp.`;
+  }
+}
+const rp = await all<any>(db, 'SELECT role_id,permission_id FROM role_permissions');
+const has = new Set(rp.map((r) => `${r.role_id}:${r.permission_id}`));
+const groups: Record<string, any[]> = {};
+for (const p of perms) (groups[p.code.split('.')[0]] ??= []).push(p);
+const GN: Record<string, string> = { cms: 'Quản trị website', ops: 'Quản trị vận hành', system: 'Hệ thống' };
+---
+<AdminLayout title="Vai trò và phân quyền" mode="home" crumbs={['Hệ thống', 'Vai trò']}>
+  {msg && <p role="status" class="mb-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 px-4 py-3 font-semibold">{msg}</p>}
+  {err && <p role="alert" class="mb-4 rounded-xl bg-red-50 border border-red-200 text-red-800 px-4 py-3 font-semibold">{err}</p>}
+  <p class="text-slate-600 mb-4 max-w-3xl">Mỗi vai trò có một tập quyền. Máy chủ kiểm tra quyền ở mọi trang và mọi thao tác ghi, không chỉ ẩn nút trên giao diện. Super Admin luôn có toàn quyền.</p>
+  <div class="grid gap-4 lg:grid-cols-2">
+    {roles.map((r) => (
+      <form method="post" class="card p-5 grid gap-3 content-start"><input type="hidden" name="role_id" value={r.id} />
+        <h2 class="font-bold text-lg">{r.name} <span class="text-xs text-slate-500 font-normal">{r.code}</span></h2>
+        {r.code === 'SUPER_ADMIN' ? <p class="text-sm text-slate-600">Toàn bộ quyền (không chỉnh).</p> : (
+          <>
+            {Object.entries(groups).map(([g, list]) => (
+              <fieldset><legend class="text-xs font-bold uppercase tracking-wide text-slate-500 mb-1">{GN[g] ?? g}</legend>
+                <div class="grid gap-1">{list.map((p) => <label class="flex items-start gap-2 text-sm"><input type="checkbox" name="perm" value={p.id} checked={has.has(`${r.id}:${p.id}`)} disabled={!iAmSuper && p.code.startsWith('system.')} class="w-4 h-4 mt-0.5" /><span>{p.description ?? p.code}<code class="block text-[11px] text-slate-400">{p.code}</code></span></label>)}</div></fieldset>
+            ))}
+            <button class="btn btn-brand sm justify-self-start">Lưu quyền</button>
+          </>
+        )}
+      </form>
+    ))}
+  </div>
+</AdminLayout>

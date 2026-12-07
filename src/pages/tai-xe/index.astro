@@ -1,0 +1,21 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+export const prerender = false;
+const acc = Astro.locals.account;
+---
+<PublicLayout title="Ứng dụng tài xế" description="Đăng nhập ứng dụng tài xế GO47: bật nhận chuyến, gửi vị trí, xem chuyến và thu nhập." noindex>
+  <section class="container-go py-14 max-w-2xl">
+    <h1 class="text-3xl md:text-4xl font-extrabold">Ứng dụng tài xế GO47</h1>
+    <p class="mt-3 text-lg text-slate-600 leading-relaxed">Bật nhận chuyến, chia sẻ vị trí cho điều phối viên, xem chuyến được gán và thu nhập của bạn ngay trên điện thoại.</p>
+    <div class="mt-8 flex flex-wrap gap-3">
+      <a href={acc ? '/tai-xe/app' : '/dang-nhap?next=/tai-xe/app'} class="btn btn-accent">{acc ? 'Mở ứng dụng tài xế' : 'Đăng nhập tài xế'}</a>
+      <a href="/doi-tac/dang-ky?type=driver" class="btn btn-outline">Chưa có hồ sơ? Đăng ký tài xế</a>
+    </div>
+    <ul class="mt-8 grid gap-2 text-slate-600 text-sm list-disc pl-5">
+      <li>Đăng nhập bằng đúng tài khoản (số điện thoại hoặc Google) đã dùng để nộp hồ sơ tài xế.</li>
+      <li>Cần hồ sơ đã được GO47 duyệt và đã được gán loại xe.</li>
+      <li>Khi có khách, chuyến hiện ra kèm âm báo và bạn có 20 giây để nhận. Sau đó bấm Đã đến, Bắt đầu và Hoàn thành ngay trên ứng dụng.</li>
+      <li>Hãy giữ màn hình sáng khi đang nhận chuyến: trình duyệt sẽ dừng định vị nếu bạn tắt màn hình hoặc chuyển sang ứng dụng khác.</li>
+    </ul>
+  </section>
+</PublicLayout>

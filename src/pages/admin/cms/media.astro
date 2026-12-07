@@ -1,0 +1,65 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import { all, first, run } from '../../../lib/db';
+import { need, log } from '../../../lib/admin';
+import { storeImage } from '../../../lib/media';
+import { deleteFile } from '../../../lib/storage';
+export const prerender = false;
+const d = need(Astro, 'cms.media.manage'); if (d) return d;
+const env = Astro.locals.runtime.env, db = env.DB;
+let error = '';
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData(); const action = String(fd.get('action') ?? 'upload');
+  if (action === 'upload') {
+    const folder = String(fd.get('folder') || 'site').replace(/[^a-z0-9-]/gi, '').slice(0, 30) || 'site';
+    let okCount = 0;
+    for (const f of fd.getAll('files')) if (f instanceof File && f.size > 0) {
+      try { const r = await storeImage(env, f, folder, Astro.locals.user!.id); await log(Astro, 'cms', 'media.upload', 'media', r.key); okCount++; }
+      catch (e) { error = `${f.name}: ${(e as Error).message}`; }
+    }
+    if (!error) return Astro.redirect(`/admin/cms/media?ok=${okCount}`);
+  } else {
+    const id = Number(fd.get('id'));
+    if (action === 'delete') {
+      const m = await first<any>(db, 'SELECT key FROM media WHERE id=?', id);
+      if (m) { await deleteFile(env, m.key); await run(db, 'DELETE FROM media WHERE id=?', id); await log(Astro, 'cms', 'media.delete', 'media', m.key); }
+    } else if (action === 'update') {
+      await run(db, 'UPDATE media SET alt=?,filename=? WHERE id=?', String(fd.get('alt') ?? '').slice(0, 200), String(fd.get('filename') ?? '').slice(0, 120) || 'tep', id);
+    }
+    return Astro.redirect('/admin/cms/media?ok=1');
+  }
+}
+const q = Astro.url.searchParams.get('q')?.trim() ?? '', folder = Astro.url.searchParams.get('folder') ?? '';
+const where = ['1=1'], args: unknown[] = [];
+if (q) { where.push('(filename LIKE ? OR alt LIKE ?)'); args.push(`%${q}%`, `%${q}%`); }
+if (folder) { where.push('folder=?'); args.push(folder); }
+const items = await all<any>(db, `SELECT * FROM media WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 60`, ...args);
+const folders = await all<{ folder: string }>(db, 'SELECT DISTINCT folder FROM media ORDER BY folder');
+const ok = Astro.url.searchParams.get('ok');
+---
+<AdminLayout title="Thư viện media" mode="cms" crumbs={['Website', 'Media']} notice={ok ? 'Đã cập nhật thư viện.' : undefined}>
+  <form method="post" enctype="multipart/form-data" class="card p-5 grid gap-3 sm:grid-cols-[1fr_180px_auto] items-end mb-4">
+    <input type="hidden" name="action" value="upload" />
+    <div><label class="label" for="files">Tải ảnh lên (nhiều tệp, JPG/PNG/WebP, tối đa 5 MB)</label><input class="input" id="files" name="files" type="file" accept="image/jpeg,image/png,image/webp" multiple required /></div>
+    <div><label class="label" for="folder">Thư mục</label><input class="input" id="folder" name="folder" value="site" /></div>
+    <button class="btn btn-brand">Tải lên</button>
+    {error && <p class="sm:col-span-3 text-red-600 font-semibold" role="alert">{error}</p>}
+  </form>
+  <form class="flex gap-2 mb-4"><input class="input !min-h-10" name="q" value={q} placeholder="Tìm tên hoặc mô tả…" />
+    <select class="input !min-h-10" name="folder"><option value="">Mọi thư mục</option>{folders.map((f) => <option selected={f.folder === folder}>{f.folder}</option>)}</select><button class="btn btn-outline sm">Lọc</button></form>
+  {items.length === 0 ? <p class="text-slate-500 py-10 text-center card">Chưa có tệp nào. Hãy tải ảnh đầu tiên lên.</p> : (
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {items.map((m) => (
+        <div class="card overflow-hidden">
+          <img src={`/media/${m.key}`} alt={m.alt ?? ''} loading="lazy" class="aspect-video w-full object-cover bg-slate-100" />
+          <form method="post" class="p-3 grid gap-2 text-sm"><input type="hidden" name="id" value={m.id} />
+            <input class="input !min-h-9" name="filename" value={m.filename} aria-label="Tên tệp" />
+            <input class="input !min-h-9" name="alt" value={m.alt ?? ''} placeholder="Mô tả ảnh (alt)" aria-label="Alt" />
+            <input class="input !min-h-9 text-xs" value={`/media/${m.key}`} readonly aria-label="Đường dẫn" onfocus="this.select()" />
+            <p class="text-xs text-slate-500">{(m.size / 1024).toFixed(0)} KB · {m.folder}</p>
+            <div class="flex gap-2"><button name="action" value="update" class="btn btn-outline sm">Lưu</button><button name="action" value="delete" class="btn sm text-red-600" formnovalidate>Xóa</button></div></form>
+        </div>
+      ))}
+    </div>
+  )}
+</AdminLayout>

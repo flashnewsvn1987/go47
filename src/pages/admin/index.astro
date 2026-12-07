@@ -1,0 +1,18 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import { can } from '../../lib/auth';
+export const prerender = false;
+const u = Astro.locals.user!;
+const cms = can(u, 'cms.access'), ops = can(u, 'ops.access'), sys = can(u, 'system.users.manage') || can(u, 'system.roles.manage');
+if (cms && !ops && !sys) return Astro.redirect('/admin/cms');
+if (ops && !cms && !sys) return Astro.redirect('/admin/ops');
+---
+<AdminLayout title={`Xin chào, ${u.name}`}>
+  {(!cms && !ops && !sys) ? <p>Tài khoản của bạn chưa được cấp quyền. Hãy liên hệ Super Admin.</p> : (
+    <div class="grid gap-4 md:grid-cols-2 max-w-3xl">
+      {cms && <a href="/admin/cms" class="card p-7 hover:border-brand"><h2 class="text-xl font-extrabold">Quản trị website</h2><p class="mt-2 text-slate-600">Bài viết (trình soạn khối), trang, media, menu, banner, trang chủ, SEO, giao diện.</p></a>}
+      {ops && <a href="/admin/ops" class="card p-7 hover:border-brand"><h2 class="text-xl font-extrabold">Quản trị vận hành</h2><p class="mt-2 text-slate-600">Đơn, điều phối, khách hàng, tài xế, phương tiện, đối tác, bảng giá, giao dịch, báo cáo.</p></a>}
+      {sys && <a href="/admin/system/users" class="card p-7 hover:border-brand"><h2 class="text-xl font-extrabold">Hệ thống</h2><p class="mt-2 text-slate-600">Người dùng, vai trò, phân quyền, nhật ký hoạt động.</p></a>}
+    </div>
+  )}
+</AdminLayout>

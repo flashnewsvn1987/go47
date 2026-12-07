@@ -1,0 +1,12 @@
+---
+interface Props { title: string; text?: string }
+const { title, text } = Astro.props;
+---
+<section class="relative overflow-hidden bg-navy text-white">
+  <div class="slash-a w-24 h-72 -right-4 -top-10 opacity-90 hidden sm:block"></div>
+  <div class="slash-b w-12 h-72 right-24 -top-16 hidden sm:block"></div>
+  <div class="container-go relative py-12 md:py-16">
+    <h1 class="text-3xl md:text-5xl font-extrabold leading-tight max-w-3xl">{title}</h1>
+    {text && <p class="mt-4 text-lg text-white/80 max-w-2xl leading-relaxed">{text}</p>}
+  </div>
+</section>

@@ -1,0 +1,22 @@
+---
+import PublicLayout from '../../layouts/PublicLayout.astro';
+import Icon from './Icon.astro';
+interface Props { title: string; active: 'home' | 'trips' | 'profile' }
+const { title, active } = Astro.props;
+const tabs = [['home', '/tai-khoan', 'Trang chủ', 'car'], ['trips', '/tai-khoan/chuyen-di', 'Chuyến đi', 'clock'], ['profile', '/tai-khoan/ho-so', 'Tài khoản', 'user']] as const;
+---
+<PublicLayout title={title} noindex>
+  <div class="bg-slate-50 min-h-[70vh] pb-24 md:pb-10">
+    <div class="container-go py-6 md:py-10 md:grid md:grid-cols-[220px_1fr] md:gap-8">
+      <nav class="hidden md:grid content-start gap-1" aria-label="Tài khoản">
+        {tabs.map(([k, href, label, icon]) => (
+          <a href={href} aria-current={active === k ? 'page' : undefined} class={`flex items-center gap-3 px-4 py-3 rounded-xl font-semibold ${active === k ? 'bg-white shadow-sm text-brand' : 'hover:bg-white/70'}`}><Icon name={icon} size={20} />{label}</a>
+        ))}
+      </nav>
+      <div class="min-w-0"><slot /></div>
+    </div>
+  </div>
+  <nav class="tabbar md:hidden" aria-label="Điều hướng tài khoản">
+    {tabs.map(([k, href, label, icon]) => <a href={href} aria-current={active === k ? 'page' : undefined}><Icon name={icon} size={22} />{label}</a>)}
+  </nav>
+</PublicLayout>

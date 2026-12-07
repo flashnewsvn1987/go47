@@ -1,0 +1,30 @@
+---
+import type { Theme } from '../../lib/theme';
+import type { SiteSettings, MenuItem } from '../../lib/site';
+interface Props { theme: Theme; site: SiteSettings; menu: MenuItem[] }
+const { theme, site, menu } = Astro.props;
+---
+<footer class="bg-navy text-white mt-16">
+  <div class="container-go py-12 grid gap-10 md:grid-cols-[1.4fr_1fr_1fr]">
+    <div>
+      <img src={theme.logoDark} alt={site.name} class="h-11 w-auto mb-4" width="180" height="44" loading="lazy" />
+      <p class="max-w-sm text-white/75 leading-relaxed">{site.footerText}</p>
+    </div>
+    <nav aria-label="Liên kết nhanh">
+      <h2 class="font-bold mb-3">Liên kết</h2>
+      <ul class="grid gap-2 text-white/80">
+        {menu.map((m) => <li><a class="hover:text-white underline-offset-4 hover:underline" href={m.href}>{m.label}</a></li>)}
+      </ul>
+    </nav>
+    <div>
+      <h2 class="font-bold mb-3">Liên hệ</h2>
+      <ul class="grid gap-2 text-white/80">
+        {site.address && <li>{site.address}</li>}
+        {site.phone && <li><a href={`tel:${site.phone.replace(/\s/g, '')}`} class="hover:text-white">{site.phone}</a></li>}
+        {site.zalo && <li>Zalo: {site.zalo}</li>}
+        {site.email && <li><a href={`mailto:${site.email}`} class="hover:text-white">{site.email}</a></li>}
+      </ul>
+    </div>
+  </div>
+  <div class="border-t border-white/10 py-4 text-center text-sm text-white/60">© {new Date().getFullYear()} {site.name}. {site.slogan}.</div>
+</footer>

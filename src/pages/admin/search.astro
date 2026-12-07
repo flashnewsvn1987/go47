@@ -1,0 +1,36 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import { all, safe } from '../../lib/db';
+import { can } from '../../lib/auth';
+import { SERVICE_LABEL, STATUS_LABEL } from '../../lib/admin';
+export const prerender = false;
+const db = Astro.locals.runtime.env.DB, u = Astro.locals.user!;
+const q = (Astro.url.searchParams.get('q') ?? '').trim().slice(0, 60);
+const like = `%${q.replace(/[%_]/g, '')}%`;
+const run = q.length >= 2;
+type Hit = { title: string; sub?: string; href: string };
+const group = async (perm: string, sql: string, map: (r: any) => Hit, ...args: unknown[]): Promise<Hit[]> =>
+  run && can(u, perm) ? (await safe(() => all<any>(db, sql, ...args), [])).map(map) : [];
+const [bookings, customers, drivers, posts, pages] = await Promise.all([
+  group('ops.bookings.view', `SELECT b.id,b.code,b.service_code,b.status,c.name,c.phone FROM bookings b JOIN customers c ON c.id=b.customer_id WHERE b.code LIKE ? OR c.phone LIKE ? OR c.name LIKE ? ORDER BY b.id DESC LIMIT 8`,
+    (r) => ({ title: `${r.code} · ${SERVICE_LABEL[r.service_code] ?? r.service_code}`, sub: `${r.name} · ${r.phone} · ${STATUS_LABEL[r.status] ?? r.status}`, href: `/admin/ops/bookings?q=${encodeURIComponent(r.code)}` }), like, like, like),
+  group('ops.customers.view', `SELECT id,name,phone FROM customers WHERE name LIKE ? OR phone LIKE ? OR email LIKE ? ORDER BY id DESC LIMIT 8`,
+    (r) => ({ title: r.name, sub: r.phone, href: `/admin/ops/customers?q=${encodeURIComponent(r.phone)}` }), like, like, like),
+  group('ops.drivers.view', `SELECT id,name,phone,status FROM drivers WHERE name LIKE ? OR phone LIKE ? OR license_no LIKE ? ORDER BY id DESC LIMIT 8`,
+    (r) => ({ title: r.name, sub: `${r.phone} · ${r.status}`, href: `/admin/ops/drivers?q=${encodeURIComponent(r.phone)}` }), like, like, like),
+  group('cms.posts.manage', `SELECT id,title,status FROM posts WHERE title LIKE ? OR slug LIKE ? ORDER BY updated_at DESC LIMIT 8`,
+    (r) => ({ title: r.title, sub: `Bài viết · ${r.status}`, href: `/admin/cms/posts/edit?id=${r.id}` }), like, like),
+  group('cms.pages.manage', `SELECT id,title,status FROM pages WHERE title LIKE ? OR slug LIKE ? ORDER BY updated_at DESC LIMIT 8`,
+    (r) => ({ title: r.title, sub: `Trang · ${r.status}`, href: `/admin/cms/pages/edit?id=${r.id}` }), like, like),
+]);
+const groups: [string, Hit[]][] = [['Đơn hàng', bookings], ['Khách hàng', customers], ['Tài xế', drivers], ['Bài viết', posts], ['Trang', pages]];
+const total = groups.reduce((n, g) => n + g[1].length, 0);
+---
+<AdminLayout title="Tìm kiếm" mode="home" crumbs={['Tìm kiếm']}>
+  <form class="flex gap-2 mb-5 max-w-xl"><input class="input" name="q" value={q} minlength="2" maxlength="60" placeholder="Nhập từ khóa (ít nhất 2 ký tự)" aria-label="Từ khóa" /><button class="btn btn-brand">Tìm</button></form>
+  {!run && <p class="text-slate-600">Nhập mã đơn, số điện thoại, tên khách/tài xế hoặc tiêu đề bài viết. Kết quả chỉ gồm các mục bạn có quyền xem.</p>}
+  {run && total === 0 && <p class="text-slate-600">Không tìm thấy kết quả cho “{q}”.</p>}
+  <div class="grid gap-4 lg:grid-cols-2">{groups.filter((g) => g[1].length > 0).map(([name, hits]) => (
+    <section class="card p-5"><h2 class="font-bold mb-2">{name}</h2><ul class="grid gap-2">{hits.map((h) => <li><a class="font-semibold text-brand hover:underline" href={h.href}>{h.title}</a>{h.sub && <p class="text-sm text-slate-500">{h.sub}</p>}</li>)}</ul></section>
+  ))}</div>
+</AdminLayout>

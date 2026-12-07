@@ -1,0 +1,26 @@
+---
+import AccountShell from '../../components/portal/AccountShell.astro';
+import { all, safe, vnd } from '../../lib/db';
+import { SERVICE_LABEL, STATUS_LABEL, fmtDate } from '../../lib/admin';
+export const prerender = false;
+const me = Astro.locals.account;
+if (!me) return Astro.redirect('/dang-nhap?next=/tai-khoan/chuyen-di');
+const db = Astro.locals.runtime.env.DB;
+const rows = me.phoneVerified ? await safe(() => all<any>(db,
+  `SELECT b.code,b.service_code,b.status,b.pickup_address,b.dropoff_address,b.fare,b.created_at
+   FROM bookings b JOIN customers c ON c.id=b.customer_id WHERE c.account_id=? ORDER BY b.id DESC LIMIT 100`, me.id), []) : [];
+---
+<AccountShell title="Chuyến đi" active="trips">
+  <h1 class="text-2xl font-extrabold mb-4">Chuyến đi của tôi</h1>
+  {!me.phoneVerified && <div class="card p-6"><p class="font-bold">Chưa có số điện thoại đã xác minh</p><p class="text-slate-600 mt-1">Hãy xác minh số điện thoại để xem các đơn bạn đã đặt.</p><a href="/tai-khoan/ho-so#sdt" class="btn btn-brand mt-3">Xác minh ngay</a></div>}
+  <div class="grid gap-2">
+    {rows.map((t: any) => (
+      <a href={`/tra-cuu?code=${t.code}&phone=${me.phone}`} class="card p-4 flex gap-3 items-start hover:shadow-md">
+        <div class="min-w-0 flex-1"><p class="font-bold">{SERVICE_LABEL[t.service_code]} · <span class="text-slate-500 font-semibold">{t.code}</span></p>
+          <p class="text-sm text-slate-600">{t.pickup_address} → {t.dropoff_address}</p><p class="text-xs text-slate-400 mt-1">{fmtDate(t.created_at)}</p></div>
+        <div class="text-right shrink-0"><span class={`chip ${t.status === 'completed' ? 'chip-ok' : t.status === 'cancelled' ? 'chip-bad' : 'chip-info'}`}>{STATUS_LABEL[t.status]}</span>{t.fare != null && <p class="mt-1 text-sm font-bold">{vnd(t.fare)}</p>}</div>
+      </a>
+    ))}
+    {me.phoneVerified && rows.length === 0 && <div class="card p-8 text-center text-slate-500">Chưa có chuyến nào. <a href="/dat-xe" class="text-brand font-bold">Đặt xe ngay</a></div>}
+  </div>
+</AccountShell>

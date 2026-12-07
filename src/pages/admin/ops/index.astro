@@ -1,0 +1,26 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import BarChart from '../../../components/admin/BarChart.astro';
+import { loadDashboard, RANGES } from '../../../lib/ops-dashboard';
+export const prerender = false;
+const db = Astro.locals.runtime.env.DB;
+const user = Astro.locals.user;
+const { rangeKey, showMoney, cards, bookingTrend, revenueTrend, customerGrowth, driverGrowth, serviceMix } = await loadDashboard(db, user, Astro.url.searchParams);
+---
+<AdminLayout title="Quản trị vận hành" mode="ops" crumbs={['Vận hành']}>
+  <form class="flex flex-wrap items-end gap-2 mb-5">
+    {RANGES.map((r) => <a href={`?range=${r.key}`} class={`btn sm ${rangeKey === r.key ? 'btn-brand' : 'btn-outline'}`}>{r.label}</a>)}
+    <input type="hidden" name="range" value="custom" />
+    <div><label class="label" for="from">Từ</label><input class="input !min-h-9" id="from" type="date" name="from" value={Astro.url.searchParams.get('from') ?? ''} /></div>
+    <div><label class="label" for="to">Đến</label><input class="input !min-h-9" id="to" type="date" name="to" value={Astro.url.searchParams.get('to') ?? ''} /></div>
+    <button class="btn btn-outline sm">Áp dụng</button>
+  </form>
+  <div class="grid gap-3 grid-cols-2 lg:grid-cols-5">{cards.map((c) => <div class="card p-4"><p class="text-2xl font-extrabold">{c.value}</p><p class="text-sm text-slate-600 mt-1">{c.label}</p></div>)}</div>
+  <div class="grid gap-4 mt-5 lg:grid-cols-2">
+    <BarChart title="Xu hướng đơn" data={bookingTrend} />
+    {showMoney && <BarChart title="Xu hướng doanh thu" data={revenueTrend} money />}
+    <BarChart title="Cơ cấu dịch vụ" data={serviceMix} />
+    <BarChart title="Khách hàng mới" data={customerGrowth} />
+    <BarChart title="Tài xế mới" data={driverGrowth} />
+  </div>
+</AdminLayout>

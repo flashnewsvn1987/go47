@@ -1,0 +1,75 @@
+---
+import '../styles/global.css';
+import { getDB } from '../lib/db';
+import { getTheme, themeCss, fontHref } from '../lib/theme';
+import { getSite, getMenu } from '../lib/site';
+import { getSeo } from '../lib/seo';
+import { getBanners } from '../lib/banners';
+import Header from '../components/public/Header.astro';
+import Footer from '../components/public/Footer.astro';
+
+interface Props { title?: string; description?: string; image?: string; noindex?: boolean; jsonLd?: object; type?: 'website' | 'article'; app?: boolean }
+const { title, description, image, noindex = false, jsonLd, type = 'website', app = false } = Astro.props;
+
+const db = getDB(Astro.locals);
+const [theme, site, menu, footerMenu, seo, topBars] = await Promise.all([getTheme(db), getSite(db), getMenu(db, 'main'), getMenu(db, 'footer'), getSeo(db), getBanners(db, 'top-bar', 1)]);
+const topBar = topBars[0];
+const fullTitle = title ? `${title} | ${seo.titleSuffix || site.name}` : `${site.name} – ${site.slogan}`;
+const desc = description ?? seo.defaultDescription;
+const canonical = new URL(Astro.url.pathname, Astro.url.origin).href;
+const og = new URL(image || seo.ogImage || '/og-default.png', Astro.url.origin).href;
+const ld = (o: object) => JSON.stringify(o).replace(/</g, '\\u003c');   // chặn </script> chèn từ dữ liệu admin
+const sameAs = [seo.facebook, seo.twitter].filter((u) => /^https:\/\//.test(u));
+const org = { '@context': 'https://schema.org', '@type': seo.localBusiness ? ['Organization', 'LocalBusiness'] : 'Organization', name: seo.orgName || site.name, url: Astro.url.origin,
+  logo: new URL(theme.icon, Astro.url.origin).href, image: og, ...(site.phone ? { telephone: site.phone } : {}), ...(site.email ? { email: site.email } : {}),
+  ...(seo.localBusiness && site.address ? { address: { '@type': 'PostalAddress', streetAddress: site.address, addressCountry: 'VN' } } : {}), ...(sameAs.length ? { sameAs } : {}) };
+const crumbs = Astro.url.pathname === '/' ? null : { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [
+  { '@type': 'ListItem', position: 1, name: site.name, item: Astro.url.origin + '/' }, { '@type': 'ListItem', position: 2, name: title ?? site.name, item: canonical }] };
+---
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={desc} />
+    <link rel="canonical" href={canonical} />
+    {noindex ? <meta name="robots" content="noindex,nofollow" /> : <meta name="robots" content="index,follow,max-image-preview:large" />}
+    <meta name="theme-color" content={theme.navy} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.png" sizes="256x256" type="image/png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content={type} />
+    <meta property="og:site_name" content={site.name} />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={desc} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={og} />
+    <meta property="og:locale" content="vi_VN" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={desc} />
+    <meta name="twitter:image" content={og} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href={fontHref(theme)} />
+    <style set:html={themeCss(theme)}></style>
+    <script type="application/ld+json" set:html={ld(org)} />
+    {jsonLd && <script type="application/ld+json" set:html={ld(jsonLd)} />}
+    {crumbs && <script type="application/ld+json" set:html={ld(crumbs)} />}
+  </head>
+  <body class="min-h-screen flex flex-col antialiased">
+    <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-white focus:px-4 focus:py-2 focus:rounded">Bỏ qua điều hướng</a>
+    {topBar && (
+      <div class="bg-accent text-white text-center text-sm font-semibold py-2 px-4" role="region" aria-label="Thông báo">
+        {topBar.cta_href ? <a href={topBar.cta_href} class="underline-offset-2 hover:underline">{topBar.title}{topBar.cta_label ? ` – ${topBar.cta_label}` : ''}</a> : topBar.title}
+      </div>
+    )}
+    <Header theme={theme} site={site} menu={menu} account={Astro.locals.account} />
+    <main id="main" class="flex-1"><slot /></main>
+    {!app && <Footer theme={theme} site={site} menu={footerMenu} />}
+    {!app && site.phone && (
+      <a href={`tel:${site.phone.replace(/\s/g, '')}`} class="btn btn-accent fixed bottom-4 right-4 z-30 shadow-lg md:hidden" aria-label="Gọi GO47">Gọi {site.phone}</a>
+    )}
+  </body>
+</html>

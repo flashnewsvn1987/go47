@@ -1,0 +1,68 @@
+---
+import type { Theme } from '../../lib/theme';
+import type { SiteSettings, MenuItem } from '../../lib/site';
+import type { Account } from '../../lib/account';
+interface Props { theme: Theme; site: SiteSettings; menu: MenuItem[]; account?: Account | null }
+const { theme, site, menu, account } = Astro.props;
+const dark = theme.headerStyle === 'dark';
+const top = menu.filter((m) => !m.parent_id);
+const kids = (id: number) => menu.filter((m) => m.parent_id === id);
+const here = Astro.url.pathname;
+const active = (h: string) => (h === '/' ? here === '/' : here.startsWith(h));
+---
+<header class={`sticky top-0 z-40 border-b ${dark ? 'bg-navy text-white border-white/10' : 'bg-white/95 backdrop-blur border-slate-200'}`}>
+  <div class="container-go flex items-center justify-between h-16 md:h-[72px]">
+    <a href="/" aria-label={`${site.name} – trang chủ`} class="shrink-0">
+      <img src={dark ? theme.logoDark : theme.logoLight} alt={site.name} class="h-9 md:h-11 w-auto" width="160" height="40" />
+    </a>
+    <nav class="hidden lg:flex items-center gap-1" aria-label="Menu chính">
+      {top.map((m) => (
+        <div class="relative group">
+          <a href={m.href} aria-current={active(m.href) ? 'page' : undefined}
+             class={`px-3 py-2 rounded-lg font-semibold text-[15px] hover:text-brand ${active(m.href) ? 'text-brand' : ''} ${dark ? 'hover:text-cyan' : ''}`}>{m.label}</a>
+          {kids(m.id).length > 0 && (
+            <div class="absolute left-0 top-full hidden group-hover:block group-focus-within:block min-w-52 card p-2 shadow-lg text-navy">
+              {kids(m.id).map((k) => <a href={k.href} class="block px-3 py-2 rounded-lg hover:bg-slate-100 font-medium">{k.label}</a>)}
+            </div>
+          )}
+        </div>
+      ))}
+    </nav>
+    <div class="flex items-center gap-2">
+      {account ? (
+        <a href="/tai-khoan" class={`hidden sm:inline-flex items-center gap-2 px-3 py-2 rounded-lg font-semibold text-[15px] ${dark ? 'hover:bg-white/10' : 'hover:bg-slate-100'}`} aria-label="Tài khoản của bạn">
+          <span class="grid place-items-center w-8 h-8 rounded-full bg-brand text-white text-sm font-bold">{account.name.trim().charAt(0).toUpperCase()}</span>
+          <span class="max-w-28 truncate">{account.name}</span>
+        </a>
+      ) : (
+        <a href="/dang-nhap" class={`hidden sm:inline-flex px-3 py-2 rounded-lg font-semibold text-[15px] ${dark ? 'hover:bg-white/10' : 'hover:bg-slate-100'}`}>Đăng nhập</a>
+      )}
+      <a href="/dat-xe" class="btn btn-accent !min-h-10 !py-2 hidden sm:inline-flex">Đặt xe ngay</a>
+      <button id="nav-toggle" class="lg:hidden p-2 rounded-lg" aria-expanded="false" aria-controls="nav-mobile" aria-label="Mở menu">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </div>
+  <nav id="nav-mobile" hidden class={`lg:hidden border-t ${dark ? 'border-white/10' : 'border-slate-200 bg-white'}`} aria-label="Menu di động">
+    <div class="container-go py-3 grid gap-1">
+      {top.map((m) => (
+        <>
+          <a href={m.href} class="py-2.5 font-semibold">{m.label}</a>
+          {kids(m.id).map((k) => <a href={k.href} class="py-2 pl-4 opacity-80">{k.label}</a>)}
+        </>
+      ))}
+      {account
+        ? <a href="/tai-khoan" class="py-2.5 font-semibold">Tài khoản: {account.name}</a>
+        : <a href="/dang-nhap" class="py-2.5 font-semibold">Đăng nhập / Đăng ký</a>}
+      <a href="/dat-xe" class="btn btn-accent mt-2">Đặt xe ngay</a>
+    </div>
+  </nav>
+</header>
+<script>
+  const t = document.getElementById('nav-toggle'), n = document.getElementById('nav-mobile');
+  t?.addEventListener('click', () => {
+    const open = n!.hasAttribute('hidden');
+    n!.toggleAttribute('hidden', !open);
+    t.setAttribute('aria-expanded', String(open));
+  });
+</script>

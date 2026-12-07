@@ -1,0 +1,37 @@
+{
+  "name": "go47",
+  "type": "module",
+  "version": "0.6.0",
+  "private": true,
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro build && wrangler dev",
+    "deploy": "astro build && wrangler deploy",
+    "deploy:dev": "astro build && wrangler deploy --env dev",
+    "typecheck": "astro check",
+    "db:migrate:local": "wrangler d1 migrations apply go47-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply go47-db --remote",
+    "admin:create": "node scripts/create-admin.mjs",
+    "test": "node --test \"tests/*.test.mjs\"",
+    "check": "astro check && npm test"
+  },
+  "dependencies": {
+    "@astrojs/cloudflare": "^12.6.0",
+    "astro": "^5.14.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "tailwindcss": "^4.1.0",
+    "zod": "^3.25.0",
+    "leaflet": "^1.9.4",
+    "maplibre-gl": "^5.0.0",
+    "@maplibre/maplibre-gl-leaflet": ">=0.0.22"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.4",
+    "@cloudflare/workers-types": "^4.20250900.0",
+    "typescript": "^5.6.0",
+    "wrangler": "^4.30.0",
+    "esbuild": "^0.25.0",
+    "@types/leaflet": "^1.9.12"
+  }
+}
