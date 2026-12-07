@@ -9,9 +9,9 @@
 
   // BƯỚC BẮT BUỘC: thay 2 dòng REPLACE_* bằng ID lấy từ Cloudflare (xem HUONG-DAN-DIEN-THOAI.md)
   "d1_databases": [
-    { "binding": "DB", "database_name": "go47-db", "database_id": "REPLACE_WITH_D1_ID", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "go47-db", "database_id": "aa884dcb-3fe0-47fc-9616-9f731c8340cb", "migrations_dir": "migrations" }
   ],
-  "kv_namespaces": [{ "binding": "KV", "id": "REPLACE_WITH_KV_ID" }]
+  "kv_namespaces": [{ "binding": "KV", "id": "c5207a788bf54ddd9a2333e3b495a8ed" }]
 
   // KHI ĐÃ CÓ THẺ VÀ BẬT R2: bỏ comment 2 dòng dưới (nhớ thêm dấu phẩy sau dòng kv_namespaces ở trên)
   // , "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "go47-media" }]
